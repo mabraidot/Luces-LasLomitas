@@ -8,6 +8,7 @@
 #include <stdarg.h>
 
 static char     lines[LOG_LINES][LOG_LINE_LEN];
+static uint32_t stamps[LOG_LINES];   // millis() de cada linea (ver Log.h)
 static uint8_t  next  = 0;   // donde se escribe la proxima linea
 static uint8_t  count = 0;   // cuantas hay disponibles (se satura en LOG_LINES)
 static uint32_t total = 0;
@@ -34,6 +35,7 @@ void logInit() {
 
 void logPrintf(const char *fmt, ...) {
   char *target = lines[next];
+  stamps[next] = millis();
 
   va_list args;
   va_start(args, fmt);
@@ -53,6 +55,16 @@ void logPrintf(const char *fmt, ...) {
   total++;
 }
 
+/*
+  Posicion en el buffer de la linea 'index', donde 0 es la mas antigua.
+  'next' apunta a la posicion libre; con el buffer lleno, esa misma posicion
+  es la mas antigua.
+*/
+static uint8_t slot(uint8_t index) {
+  uint8_t oldest = (count < LOG_LINES) ? 0 : next;
+  return (uint8_t)((oldest + index) % LOG_LINES);
+}
+
 uint8_t logCount() {
   return count;
 }
@@ -62,10 +74,15 @@ const char *logLine(uint8_t index) {
     return "";
   }
 
-  // 'next' apunta a la posicion libre; con el buffer lleno, esa misma posicion
-  // es la mas antigua.
-  uint8_t oldest = (count < LOG_LINES) ? 0 : next;
-  return lines[(oldest + index) % LOG_LINES];
+  return lines[slot(index)];
+}
+
+uint32_t logLineAge(uint8_t index) {
+  if (index >= count) {
+    return 0;
+  }
+  // Resta sin signo: sobrevive al desborde de millis() a los 49 dias.
+  return (millis() - stamps[slot(index)]) / 1000UL;
 }
 
 uint32_t logTotal() {

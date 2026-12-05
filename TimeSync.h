@@ -41,4 +41,16 @@ int32_t timeSyncAge();
 */
 bool timeSyncDiff(int32_t &seconds);
 
+/*
+  La mejor hora disponible, en la escala de clockEpoch() (local contada como
+  UTC): la de NTP si la sincronizacion es fresca, si no la del RTC. Devuelve
+  false si no hay ninguna.
+
+  Para FECHAR cosas (el log, los cortes) y no para decidir: el controlador
+  sigue leyendo solo el RTC. La diferencia importa porque el RTC de este
+  proyecto atrasa del orden de un minuto por hora y NTP lo corrige cada 6 h,
+  asi que entre correcciones puede estar varios minutos corrido.
+*/
+bool timeSyncLocalNow(uint32_t &seconds);
+
 #endif // TIMESYNC_H

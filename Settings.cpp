@@ -10,7 +10,7 @@
 #include <EEPROM.h>
 
 #define SETTINGS_MAGIC    0x4C554304UL   // "LUC" + version de formato
-#define SETTINGS_VERSION  1
+#define SETTINGS_VERSION  2
 #define SETTINGS_EEPROM   64             // reservado, con lugar para crecer
 
 struct Stored {
@@ -18,6 +18,30 @@ struct Stored {
   uint16_t     version;
   uint16_t     crc;      // CRC-16 de 'data'
   SettingsData data;
+};
+
+/*
+  El formato anterior, solo para migrarlo. La version 2 agrego el modo
+  ausente; sin esta migracion, cambiar la version cargaria los valores por
+  defecto y se perderia la calibracion del sensor, que es lo unico que no se
+  puede reconstruir sin esperar al mediodia.
+*/
+struct SettingsDataV1 {
+  uint8_t  threshold;
+  uint8_t  hysteresis;
+  uint16_t bedtime;
+  uint16_t windowStart;
+  uint16_t windowEnd;
+  uint16_t maxOnMinutes;
+  uint16_t rawNight;
+  uint16_t rawDay;
+};
+
+struct StoredV1 {
+  uint32_t       magic;
+  uint16_t       version;
+  uint16_t       crc;
+  SettingsDataV1 data;
 };
 
 static SettingsData current;
@@ -30,7 +54,9 @@ static const SettingsData DEFAULTS = {
   SET_WINDOW_END_DEFAULT,
   SET_MAX_ON_DEFAULT,
   LDR_RAW_NIGHT_DEFAULT,
-  LDR_RAW_DAY_DEFAULT
+  LDR_RAW_DAY_DEFAULT,
+  SET_ABSENT_DEFAULT,
+  0
 };
 
 // CRC-16/CCITT. No hace falta nada mejor: solo distingue un bloque escrito por
@@ -100,6 +126,35 @@ static void sanitize(SettingsData &s) {
     s.rawNight = DEFAULTS.rawNight;
     s.rawDay   = DEFAULTS.rawDay;
   }
+
+  s.absent = s.absent ? 1 : 0;
+  s.spare  = 0;
+}
+
+/*
+  Intenta leer el bloque en el formato de la version 1. Devuelve true si lo
+  habia y dejo en 'out' los mismos ajustes, con el modo ausente apagado.
+*/
+static bool loadV1(SettingsData &out) {
+  StoredV1 old;
+  EEPROM.get(0, old);
+
+  if (old.magic != SETTINGS_MAGIC || old.version != 1
+      || old.crc != crc16((const uint8_t *)&old.data, sizeof(old.data))) {
+    return false;
+  }
+
+  out.threshold    = old.data.threshold;
+  out.hysteresis   = old.data.hysteresis;
+  out.bedtime      = old.data.bedtime;
+  out.windowStart  = old.data.windowStart;
+  out.windowEnd    = old.data.windowEnd;
+  out.maxOnMinutes = old.data.maxOnMinutes;
+  out.rawNight     = old.data.rawNight;
+  out.rawDay       = old.data.rawDay;
+  out.absent       = 0;
+  out.spare        = 0;
+  return true;
 }
 
 static void write() {
@@ -125,7 +180,14 @@ void settingsLoad() {
                && stored.crc == crc16((const uint8_t *)&stored.data,
                                       sizeof(stored.data));
 
-  if (!valid) {
+  if (valid) {
+    current = stored.data;
+    sanitize(current);
+  } else if (loadV1(current)) {
+    sanitize(current);
+    write();
+    logPrintf("Ajustes: migrados del formato 1 al %u", (unsigned)SETTINGS_VERSION);
+  } else {
     current = DEFAULTS;
     sanitize(current);
     write();
@@ -133,8 +195,6 @@ void settingsLoad() {
     return;
   }
 
-  current = stored.data;
-  sanitize(current);
   logPrintf("Ajustes: umbral %u, dormir %02u:%02u, ventana %02u:%02u-%02u:%02u",
             (unsigned)current.threshold,
             (unsigned)(current.bedtime / 60), (unsigned)(current.bedtime % 60),

@@ -113,6 +113,37 @@ static uint32_t lastEvalAt = 0;
 
 static const char *lastReason = "arranque";
 
+/*
+  ---- Modo ausente ---------------------------------------------------------
+
+  La hora de dormir que rige hoy. Sin modo ausente es la configurada; con el,
+  se sortea una vez por dia al abrir la ventana segura, y TODAS las reglas que
+  miran la hora de dormir leen esta: el evento de dormir, la franja de
+  encendido del atardecer y la reaplicacion por estado. Si alguna leyera la
+  configurada se contradirian -- por ejemplo, el atardecer volviendo a
+  encender entre la hora sorteada y la configurada.
+*/
+static uint16_t bedtimeToday = SET_BEDTIME_DEFAULT;
+
+/*
+  El plan de la noche. Se sortea UNA vez, al cruzar la hora de dormir (o al
+  arrancar ya dentro de la noche, si hubo un corte), y se descarta al abrir
+  la ventana del dia siguiente.
+
+  CANCELLED no es lo mismo que NONE: un evento manual cancela la noche, y una
+  correccion del reloj -- que tambien pasa por la primera referencia de
+  flanco -- no tiene que volver a sortear un plan que alguien cancelo.
+*/
+enum SimPlan : uint8_t { SIM_NONE, SIM_ACTIVE, SIM_CANCELLED };
+static SimPlan  simPlan  = SIM_NONE;
+static uint8_t  simCount = 0;
+static uint16_t simStart[SIM_PULSES_MAX];   // minutos desde medianoche
+static uint16_t simEnd[SIM_PULSES_MAX];
+
+// La luz esta encendida por un encendido simulado. El apagado del plan solo
+// apaga lo que prendio el plan; cualquier otro cambio de estado lo limpia.
+static bool     simLit   = false;
+
 static void apply(bool on, const char *reason) {
   if (relayIsOn() == on) {
     return;   // el evento ocurrio pero el estado ya era el correcto
@@ -120,6 +151,7 @@ static void apply(bool on, const char *reason) {
 
   relaySet(on);
   lastReason = reason;
+  simLit     = false;   // quien encendio por simulacion lo vuelve a marcar
   logPrintf("Luz -> %s (%s)", on ? "ON" : "OFF", reason);
 
   // Se anota si habia luz o no al encender: es lo que habilita el evento
@@ -199,7 +231,7 @@ static void verifyClearDecision() {
 // ventana el atardecer no puede disparar, ya paso la hora de dormir.
 static bool inOnStretch(uint16_t minute) {
   const SettingsData &s = settings();
-  return clockMinuteInRange(minute, s.windowStart, s.bedtime);
+  return clockMinuteInRange(minute, s.windowStart, bedtimeToday);
 }
 
 // Cuanto tiene que sostenerse el nivel bajo antes de encender. Los 30 s
@@ -213,11 +245,180 @@ static uint32_t confirmMs() {
   return CTRL_CONFIRM_MS;
 }
 
+// Entero al azar en [lo, hi], del generador por hardware de la ESP.
+static uint16_t randomBetween(uint16_t lo, uint16_t hi) {
+  return (uint16_t)(lo + ESP.random() % (uint32_t)(hi - lo + 1));
+}
+
+// Suma minutos a una hora del dia, con vuelta por medianoche en los dos sentidos.
+static uint16_t addMinutes(uint16_t minute, int16_t delta) {
+  int16_t r = (int16_t)(((int32_t)minute + delta) % 1440);
+  return (uint16_t)((r < 0) ? r + 1440 : r);
+}
+
+/*
+  Sortea la hora de dormir del dia. Sin modo ausente deja la configurada.
+
+  El resultado tiene que seguir dentro de la ventana segura y distinto de su
+  inicio, o la franja de encendido quedaria de largo cero o invertida; si el
+  sorteo cae afuera, rige la configurada. Con una ventana razonable eso no
+  pasa nunca: 20 minutos contra horas de margen.
+*/
+static void rollBedtime() {
+  const SettingsData &s = settings();
+  bedtimeToday = s.bedtime;
+
+  if (!s.absent) {
+    return;
+  }
+
+  int16_t jitter = (int16_t)randomBetween(0, 2 * SIM_BEDTIME_JITTER_MIN)
+                   - SIM_BEDTIME_JITTER_MIN;
+  uint16_t candidate = addMinutes(s.bedtime, jitter);
+
+  if (candidate != s.windowStart
+      && clockMinuteInRange(candidate, s.windowStart, s.windowEnd)) {
+    bedtimeToday = candidate;
+  }
+
+  logPrintf("Modo ausente: hoy duerme a las %02u:%02u",
+            (unsigned)(bedtimeToday / 60), (unsigned)(bedtimeToday % 60));
+}
+
+/*
+  Sortea el plan de la noche, desde 'from' hasta el fin de la ventana segura.
+
+  Primero se decide cuantos encendidos y cuanto dura cada uno. Si no entran
+  -- con el margen inicial y las separaciones minimas --, se descarta el
+  ultimo hasta que entren. Lo que sobra de la noche se reparte al azar entre
+  los huecos: n puntos uniformes en [0, sobrante], ordenados, son los
+  corrimientos de cada encendido. Asi la distribucion es pareja en toda la
+  franja y no se amontonan al principio.
+*/
+static void generatePlan(uint16_t from) {
+  const SettingsData &s = settings();
+
+  simPlan  = SIM_ACTIVE;
+  simCount = 0;
+
+  uint16_t span = (uint16_t)((s.windowEnd + 1440 - from) % 1440);
+
+  uint8_t  n = (uint8_t)randomBetween(SIM_PULSES_MIN, SIM_PULSES_MAX);
+  uint16_t dur[SIM_PULSES_MAX];
+  for (uint8_t i = 0; i < n; i++) {
+    dur[i] = randomBetween(SIM_ON_MIN_MINUTES, SIM_ON_MAX_MINUTES);
+  }
+
+  uint16_t need = 0;
+  while (n > 0) {
+    need = SIM_LEAD_MINUTES + (uint16_t)SIM_GAP_MINUTES * (n - 1);
+    for (uint8_t i = 0; i < n; i++) {
+      need += dur[i];
+    }
+    if (need <= span) {
+      break;
+    }
+    n--;
+  }
+
+  if (n == 0) {
+    logPrintf("Modo ausente: no queda tiempo para simular esta noche");
+    return;
+  }
+
+  // Corrimientos al azar, ordenados (insercion: son a lo sumo tres).
+  uint16_t slack = span - need;
+  uint16_t cut[SIM_PULSES_MAX];
+  for (uint8_t i = 0; i < n; i++) {
+    uint16_t value = randomBetween(0, slack);
+    uint8_t  j = i;
+    while (j > 0 && cut[j - 1] > value) {
+      cut[j] = cut[j - 1];
+      j--;
+    }
+    cut[j] = value;
+  }
+
+  uint16_t offset = SIM_LEAD_MINUTES;
+  for (uint8_t i = 0; i < n; i++) {
+    uint16_t start = offset + cut[i];
+    simStart[i] = addMinutes(from, (int16_t)start);
+    simEnd[i]   = addMinutes(from, (int16_t)(start + dur[i]));
+    offset += dur[i] + SIM_GAP_MINUTES;
+  }
+  simCount = n;
+
+  logPrintf("Modo ausente: plan %s", lightControllerSimText());
+}
+
+/*
+  Arranca el plan si corresponde: modo ausente, sin plan todavia esta noche,
+  y dentro del tramo [hora de dormir, fin de ventana).
+
+  Se llama al cruzar la hora de dormir y tambien en la primera referencia de
+  flanco, que es lo que cubre el corte de luz: si la placa arranca a la una
+  de la mañana, el cruce de la hora de dormir ya no va a ocurrir, y sin esto
+  esa noche no habria simulacion.
+*/
+static void maybeStartPlan(uint16_t minute) {
+  const SettingsData &s = settings();
+
+  if (!s.absent || simPlan != SIM_NONE) {
+    return;
+  }
+  if (!clockMinuteInRange(minute, bedtimeToday, s.windowEnd)) {
+    return;
+  }
+  generatePlan(minute);
+}
+
+/*
+  Encendidos y apagados del plan, por cruce de minuto como los demas eventos
+  de reloj.
+
+  El encendido solo actua con la luz apagada, y el apagado solo si la luz la
+  prendio el plan: el simulador nunca le apaga a nadie una luz que no es suya.
+  Tampoco marca 'turnedOnInDark' (apply lo deja en true porque esta oscuro):
+  si lo hiciera, con una lampara que le sube el sensor sobre
+  umbral+histeresis, "aclaro" apagaria a los dos minutos, la comprobacion
+  concluiria que realimenta y desactivaria "aclaro" por el resto del viaje.
+*/
+static void evaluateSimEvents(uint16_t prev, uint16_t minute) {
+  if (simPlan != SIM_ACTIVE) {
+    return;
+  }
+
+  for (uint8_t i = 0; i < simCount; i++) {
+    if (clockMinuteCrossed(prev, minute, simStart[i]) && !relayIsOn()) {
+      apply(true, "simulacion");
+      turnedOnInDark = false;
+      simLit = relayIsOn();
+    }
+    if (clockMinuteCrossed(prev, minute, simEnd[i]) && simLit) {
+      apply(false, "simulacion");
+    }
+  }
+}
+
+/*
+  Tope de duracion de un encendido simulado, medido con millis().
+
+  El apagado del plan es un evento de reloj: si el RTC deja de responder en
+  medio de un encendido, nunca llegaria, y la luz quedaria hasta el watchdog
+  -- horas. Esto no depende del reloj.
+*/
+static void evaluateSimHardStop() {
+  if (simLit && relayOnSeconds() >= SIM_ON_HARD_MAX_MINUTES * 60UL) {
+    apply(false, "tope de simulacion");
+  }
+}
+
 static void evaluateClockEvents(uint16_t minute) {
   const SettingsData &s = settings();
 
   if (lastMinute < 0) {
     lastMinute = (int16_t)minute;   // primera referencia: sin eventos
+    maybeStartPlan(minute);         // ...salvo retomar la noche tras un corte
     return;
   }
   if ((uint16_t)lastMinute == minute) {
@@ -227,14 +428,24 @@ static void evaluateClockEvents(uint16_t minute) {
   uint16_t prev = (uint16_t)lastMinute;
   lastMinute = (int16_t)minute;
 
+  // Abre la ventana: empieza un dia nuevo para el modo ausente.
+  if (clockMinuteCrossed(prev, minute, s.windowStart)) {
+    simPlan  = SIM_NONE;
+    simCount = 0;
+    rollBedtime();
+  }
+
   // El cierre de ventana se evalua despues, asi que gana si caen los dos en el
   // mismo minuto. Da igual: los dos apagan.
-  if (clockMinuteCrossed(prev, minute, s.bedtime)) {
+  if (clockMinuteCrossed(prev, minute, bedtimeToday)) {
     apply(false, "hora de dormir");
+    maybeStartPlan(minute);
   }
   if (clockMinuteCrossed(prev, minute, s.windowEnd)) {
     apply(false, "cierre de ventana");
   }
+
+  evaluateSimEvents(prev, minute);
 }
 
 static void evaluateLightEvents(bool clockOk, uint16_t minute) {
@@ -395,6 +606,12 @@ void lightControllerInit() {
   startAt    = millis();
   lastEvalAt = startAt;
   lastReason = "arranque";
+
+  // El plan, si corresponde, se arma en la primera referencia de reloj.
+  simPlan  = SIM_NONE;
+  simCount = 0;
+  simLit   = false;
+  rollBedtime();
 }
 
 void lightControllerLoop() {
@@ -431,6 +648,7 @@ void lightControllerLoop() {
   verifyClearDecision();
   evaluateLightEvents(clockOk, minute);
   evaluateClearEvent();
+  evaluateSimHardStop();
   evaluateWatchdog(clockOk);
 }
 
@@ -444,6 +662,18 @@ void lightControllerManualToggle() {
     de la noche, en lugar de que el atardecer las vuelva a encender.
   */
   apply(wanted, "manual");
+
+  /*
+    Un evento manual con el modo ausente activo quiere decir que hay alguien
+    en la casa: se cancela la simulacion hasta el dia siguiente. Tambien antes
+    de la hora de dormir -- si alguien toca la llave a las 20:00, esa noche no
+    hay que simular --, por eso no hace falta que haya un plan en curso. La
+    ventana del dia siguiente lo rehabilita.
+  */
+  if (settings().absent && simPlan != SIM_CANCELLED) {
+    simPlan = SIM_CANCELLED;
+    logPrintf("Modo ausente: uso manual, sin simulacion hasta el otro dia");
+  }
 }
 
 /*
@@ -480,7 +710,7 @@ static void enforceBedtime(const char *reason) {
   }
 
   const SettingsData &s = settings();
-  if (clockMinuteInRange((uint16_t)minuteNow, s.bedtime, s.windowEnd)) {
+  if (clockMinuteInRange((uint16_t)minuteNow, bedtimeToday, s.windowEnd)) {
     apply(false, reason);
   }
 }
@@ -513,7 +743,36 @@ void lightControllerSettingsChanged() {
     logPrintf("Ajustes nuevos: vuelvo a probar el apagado por luz");
   }
 
+  /*
+    La hora de dormir pudo cambiar, o el modo ausente encenderse o apagarse:
+    se vuelve a sortear la del dia. Apagar el modo ausente descarta el plan;
+    encenderlo dentro de la noche lo arranca ya (sirve para probarlo sin
+    esperar), y fuera de la noche queda para el proximo cruce.
+  */
+  rollBedtime();
+
+  /*
+    Un plan en curso se descarta siempre, no solo al apagar el modo ausente:
+    lo sorteo una ventana que pudo dejar de existir. El caso concreto es la
+    prueba de tarde -- hora de dormir a las 14:00, plan con un encendido a
+    las 14:40 -- y despues volver a los horarios normales: el plan viejo
+    seguiria vigente hasta que abra la ventana, y si eso es a las 15:00 del
+    dia siguiente, el encendido de las 14:40 se repetiria. Si seguimos dentro
+    de la noche, el maybeStartPlan de abajo sortea uno nuevo.
+
+    Uno cancelado se respeta: quien guarda ajustes esta en la casa.
+  */
+  if (simPlan == SIM_ACTIVE || !settings().absent) {
+    simPlan  = SIM_NONE;
+    simCount = 0;
+  }
+
   enforceBedtime("ajustes");
+
+  int16_t minuteNow = clockMinuteOfDay();
+  if (clockIsOk() && minuteNow >= 0) {
+    maybeStartPlan((uint16_t)minuteNow);
+  }
 }
 
 bool lightControllerArmed() {
@@ -556,6 +815,37 @@ int16_t lightControllerClearLeft() {
 
 uint8_t lightControllerLampBoost() {
   return lampBoost;
+}
+
+uint16_t lightControllerBedtimeToday() {
+  return bedtimeToday;
+}
+
+const char *lightControllerSimText() {
+  // "hh:mm-hh:mm " por encendido, mas el terminador.
+  static char text[SIM_PULSES_MAX * 12 + 1];
+
+  if (!settings().absent) {
+    return "";
+  }
+  switch (simPlan) {
+    case SIM_NONE:      return "se arma a la hora de dormir";
+    case SIM_CANCELLED: return "cancelada por uso manual";
+    case SIM_ACTIVE:    break;
+  }
+  if (simCount == 0) {
+    return "sin tiempo esta noche";
+  }
+
+  size_t len = 0;
+  text[0] = '\0';
+  for (uint8_t i = 0; i < simCount; i++) {
+    len += snprintf(text + len, sizeof(text) - len, "%s%02u:%02u-%02u:%02u",
+                    (i == 0) ? "" : " ",
+                    (unsigned)(simStart[i] / 60), (unsigned)(simStart[i] % 60),
+                    (unsigned)(simEnd[i] / 60), (unsigned)(simEnd[i] % 60));
+  }
+  return text;
 }
 
 bool lightControllerClearUnsafe() {

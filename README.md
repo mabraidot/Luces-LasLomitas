@@ -320,6 +320,40 @@ la 1, el nivel sigue bajo así que no rearma, al amanecer rearma o apaga por
 Con el RTC muerto el dispositivo sigue haciendo su trabajo principal; solo
 pierde precisión en el horario de apagado.
 
+### Modo ausente: simular presencia
+
+Para cuando la casa queda vacía. Se activa en Ajustes y se guarda en la EEPROM,
+así que sobrevive a los cortes de luz. Hace dos cosas:
+
+- **La hora de dormir se corre hasta ±20 min al azar**, un sorteo por día al
+  abrir la ventana segura. Apagar todas las noches a las 23:00 en punto también
+  es un patrón. La hora sorteada rige para todas las reglas que miran la hora de
+  dormir —el apagado, la franja del atardecer y la reaplicación por estado—, o
+  se contradirían entre ellas.
+- **Al cruzar la hora de dormir se sortea el plan de la noche:** 2 o 3
+  encendidos de 5 a 20 min, separados al menos 20 min, entre la hora de dormir y
+  el fin de la ventana. El sobrante de la noche se reparte al azar entre los
+  huecos, así que el plan cambia cada noche y no se amontona al principio. Los
+  números salen del generador por hardware de la ESP.
+
+Reglas que lo acotan:
+
+- **Los encendidos simulados no habilitan "aclaró".** Son a oscuras, pero nadie
+  los prendió *porque* estuviera oscuro. Si lo habilitaran, con una lámpara que
+  le sube el sensor, "aclaró" apagaría a los dos minutos, la comprobación
+  concluiría que realimenta y lo dejaría desactivado el resto del viaje.
+- **El apagado del plan sólo apaga lo que prendió el plan**, y tiene además un
+  tope de 25 min por `millis()`: si el RTC deja de responder en medio de un
+  encendido, su apagado —un evento de reloj— no llegaría nunca.
+- **Un evento manual cancela la simulación hasta el día siguiente.** Si alguien
+  toca la llave o el foco, hay alguien en la casa.
+- **Corte de luz a mitad de la noche:** al arrancar dentro del tramo se sortea
+  un plan para lo que queda.
+
+El plan de la noche se ve en Diagnóstico. Para probarlo sin esperar: poner la
+hora de dormir a 2 minutos y el fin de ventana a hora y media, y activar el
+modo ausente —activarlo dentro de la noche arma el plan en el momento—.
+
 ---
 
 ## El sensor de luz
@@ -401,6 +435,7 @@ ni objetos globales expuestos. El `.ino` no tiene lógica: solo llama a los
 | `LightController.*` | **El cerebro.** La máquina de eventos |
 | `Net.*` | WiFi con backoff, mDNS, NetBIOS, LED de estado |
 | `TimeSync.*` | NTP → RTC |
+| `Monitor.*` | Aviso de cortes de luz e internet, vía healthchecks.io |
 | `Ota.*` | Actualización de firmware por WiFi |
 | `WebUi.*` + `Page.h` + `Icon.h` | Servidor, página y icono |
 
@@ -425,6 +460,8 @@ Dos llamadas cruzan entre módulos y merecen nombre propio:
 | máquina de eventos | 200 ms |
 | lectura del RTC | 500 ms (el bus es bit-banging) |
 | NTP | 6 h |
+| última señal de vida (RAM del RTC) | 30 s |
+| latido a healthchecks | 5 min (1 min tras una falla) |
 
 ---
 
@@ -582,6 +619,46 @@ esa cuantización sola vale ±69 ppm — más que la deriva que se quiere medir.
 
 ---
 
+## Monitor de cortes
+
+Durante un corte de luz la placa también está apagada, así que no puede avisar
+nada mientras dura. Lo que hace es **medirlo después**:
+
+- Cada 30 s anota la hora en la **RAM con pila del DS1302** (31 bytes que
+  sobreviven al corte y, a diferencia de la EEPROM, no se gastan). Es la
+  "última señal de vida".
+- Al arrancar mira el **motivo del reinicio**. Con *Power On* (o reset externo,
+  que algunas placas informan en el arranque en frío) fue un corte: empezó en la
+  última señal de vida y terminó al arrancar. La hora del arranque se corrige
+  con NTP en cuanto sincroniza, porque el RTC atrasa y durante un corte nadie lo
+  corrige.
+
+Hacia afuera usa dos checks de [healthchecks.io](https://healthchecks.io)
+(plan gratuito), con las URLs en `Secrets.h`:
+
+| Check | Qué recibe | Para qué |
+|---|---|---|
+| **latido** | un ping cada 5 min (período 5, margen 10 en healthchecks) | healthchecks manda un mail cuando deja de llegar y cuando vuelve |
+| **eventos** | un informe por evento, con el sufijo `/log` | historial: `corte de luz: 05/12 21:14 -> 05/12 21:52 (38 min)`, `sin internet: ...`, reinicios por falla o por subir firmware |
+
+El mail del latido no distingue un corte de luz de Starlink caído; el informe de
+eventos sí, y con la duración medida por la placa, no la que ve el servidor (que
+suma los minutos que tarda Starlink en reconectar). Los informes de cortes
+pendientes también se guardan en la RAM del RTC: si se vuelve a cortar antes de
+que vuelva internet, el primero no se pierde.
+
+Una caída de internet con la placa encendida se informa recién con dos fallas
+seguidas (Starlink tiene microcortes), desde el último contacto bueno hasta la
+vuelta: el comienzo real cae en algún momento de los 5 min siguientes.
+
+Va por **HTTP plano**, a propósito: la conexión segura necesita unos 20 kB
+libres durante el saludo, y la placa se reinicia sola debajo de 8 kB. Lo único
+que se arriesga es que alguien que intercepte el tráfico mande pings falsos.
+Cada envío puede frenar el loop unos segundos con internet caído; la lógica por
+eventos lo tolera.
+
+---
+
 ## Ajustes
 
 En EEPROM, con magic + versión + CRC. Si está virgen o corrupta, carga los
@@ -596,7 +673,13 @@ todo un sector en cada commit.
 | Hora de dormir | 23:00 |
 | Ventana segura | 15:00 – 04:00 |
 | Máximo encendido | 12 h |
+| Modo ausente | apagado |
 | `rawNoche` / `rawDia` | 15 / 1023 *(provisorio)* |
+
+Al cambiar el formato (la versión 2 agregó el modo ausente) se **migra** el
+bloque anterior en lugar de cargar los valores por defecto: si no, se perdería
+la calibración del LDR, que es lo único que no se reconstruye sin esperar al
+mediodía.
 
 Todo campo se recorta al cargar y al guardar. La web valida del lado del
 navegador, pero un POST se puede armar a mano: un umbral de 300 o una ventana de
@@ -609,7 +692,8 @@ largo cero dejarían al controlador tomando decisiones absurdas para siempre.
 Requiere el core **ESP8266 3.1.2** y la librería
 [Alash_DS1302](https://github.com/Alash-electronics/Alash_DS1302).
 
-1. Copiar `Secrets.h.template` a `Secrets.h` y completar SSID y contraseña.
+1. Copiar `Secrets.h.template` a `Secrets.h` y completar SSID, contraseña y
+   las URLs de healthchecks.
 2. Placa: **NodeMCU 1.0 (ESP-12E Module)**.
 3. **CPU Frequency: 160 MHz.** Duplica el rendimiento del parsing HTTP y es
    gratis.

@@ -46,7 +46,18 @@ void buttonLoop() {
   // La lectura se mantuvo distinta de la estable el tiempo suficiente.
   if (now - candidateAt >= BUTTON_DEBOUNCE_MS) {
     stableClosed = raw;
-    eventPending = true;
+
+    /*
+      En los primeros segundos despues de arrancar, un cambio NO es un evento:
+      es la FUENTE 2 terminando de levantar tension. Cuando vuelve la luz
+      despues de un corte, la placa puede leer la llave antes de que la
+      fuente llegue al umbral, y con la llave cerrada eso se veria como un
+      flanco: las luces se prenderian solas a cualquier hora. Se corrige la
+      referencia en silencio.
+    */
+    if (now >= BUTTON_BOOT_SETTLE_MS) {
+      eventPending = true;
+    }
   }
 }
 

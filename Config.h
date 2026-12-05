@@ -46,6 +46,10 @@
 // un doble flanco, o sea dos conmutaciones y ningun cambio neto.
 #define BUTTON_DEBOUNCE_MS    300
 
+// Hasta aca, contado desde el arranque, un cambio de la llave no es evento
+// sino la FUENTE 2 levantando tension tras un corte (ver Button.cpp).
+#define BUTTON_BOOT_SETTLE_MS 3000
+
 // ---- LED de estado: D4 / GPIO2 (LED_BUILTIN, logica inversa) -----------
 #define PIN_STATUS_LED        D4
 #define LED_LEVEL_ON          LOW
@@ -102,6 +106,26 @@
 #define SET_WINDOW_START_DEFAULT  (15 * 60)      // 15:00
 #define SET_WINDOW_END_DEFAULT    (4 * 60)       // 04:00
 #define SET_MAX_ON_DEFAULT        (12 * 60)      // 12 h; 0 = desactivado
+#define SET_ABSENT_DEFAULT        0              // modo ausente apagado
+
+// ---- Simulador de presencia (modo ausente) -------------------------------
+// Despues de la hora de dormir, unos pocos encendidos cortos a horas al azar,
+// hasta el fin de la ventana segura (README.md, modo ausente). Los numeros
+// salen del generador por hardware de la ESP: el plan cambia cada noche, que
+// es justamente lo que un observador no deberia poder anticipar.
+#define SIM_PULSES_MIN            2     // encendidos por noche
+#define SIM_PULSES_MAX            3
+#define SIM_ON_MIN_MINUTES        5     // duracion de cada encendido
+#define SIM_ON_MAX_MINUTES        20
+#define SIM_GAP_MINUTES           20    // separacion minima entre encendidos
+#define SIM_LEAD_MINUTES          10    // ni bien se apaga no vuelve a prender
+// Corrimiento al azar de la hora de dormir, en mas o en menos: apagar todas
+// las noches a la misma hora exacta tambien es un patron.
+#define SIM_BEDTIME_JITTER_MIN    20
+// Tope de cada encendido medido con millis(), independiente del reloj: si el
+// RTC deja de responder en medio de un encendido, su apagado (un evento de
+// reloj) no llegaria nunca.
+#define SIM_ON_HARD_MAX_MINUTES   (SIM_ON_MAX_MINUTES + 5)
 
 // ---- Controlador ---------------------------------------------------------
 #define CTRL_PERIOD_MS            200   // cadencia de evaluacion de reglas
@@ -159,6 +183,21 @@
   paquetes perdidos, y corto frente a las 6 h que hay entre chequeos.
 */
 #define NTP_FRESH_MS              10800000UL   // 3 h
+
+// ---- Monitor de cortes (healthchecks.io) --------------------------------
+// Las URLs viven en Secrets.h. El periodo del latido tiene que coincidir con
+// el configurado en healthchecks (5 min, con 10 de margen).
+#define MON_PING_PERIOD_MS    300000UL   // 5 min
+#define MON_RETRY_MS          60000UL    // tras una falla, reintentar cada 1 min
+#define MON_QUEUE_GAP_MS      2000UL     // entre informes pendientes seguidos
+#define MON_FIRST_PING_MS     15000UL    // primer intento tras conectar
+#define MON_ALIVE_PERIOD_MS   30000UL    // "ultima señal de vida" en el RTC
+#define MON_CONNECT_TIMEOUT_MS 4000      // maximo por envio, con internet caido
+#define MON_DNS_TIMEOUT_MS    3000
+#define MON_DNS_TTL_MS        3600000UL  // volver a resolver el nombre cada 1 h
+// Una caida de internet se informa recien con dos fallas seguidas: Starlink
+// tiene microcortes de segundos, y un ping que justo cae en uno no es noticia.
+#define MON_OFFLINE_MIN_FAILS 2
 
 // ---- OTA -----------------------------------------------------------------
 // 8266 es el que espera el IDE de Arduino. La contrasena vive en Secrets.h.

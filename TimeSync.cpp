@@ -31,33 +31,6 @@ static bool     sntpEver    = false;
 static int32_t  lastDiff    = 0;
 static bool     hasDiff     = false;
 
-/*
-  Dias desde 1970-01-01 para una fecha civil (algoritmo de Howard Hinnant).
-
-  Se calcula a mano en lugar de usar mktime() para no depender de la variable
-  TZ: el signo del desplazamiento horario en configTime() de la ESP8266 es una
-  fuente clasica de errores de tres horas, y aca solo hace falta comparar dos
-  instantes. Se pide la hora en UTC y el desplazamiento se aplica aritmetica-
-  mente, que es imposible de confundir.
-*/
-static int32_t daysFromCivil(int32_t y, uint32_t m, uint32_t d) {
-  y -= (m <= 2) ? 1 : 0;
-
-  const int32_t  era = (y >= 0 ? y : y - 399) / 400;
-  const uint32_t yoe = (uint32_t)(y - era * 400);                    // 0..399
-  const uint32_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
-  const uint32_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;        // 0..146096
-
-  return era * 146097 + (int32_t)doe - 719468;
-}
-
-// Segundos desde 1970 de una fecha y hora ya expresadas en hora local.
-static int64_t localEpoch(uint16_t year, uint8_t month, uint8_t day,
-                          uint8_t hour, uint8_t minute, uint8_t second) {
-  int64_t days = daysFromCivil((int32_t)year, month, day);
-  return days * 86400LL + hour * 3600LL + minute * 60LL + second;
-}
-
 void timeSyncInit() {
   lastSntpAt = 0;
   sntpEver   = false;
@@ -151,8 +124,7 @@ void timeSyncLoop() {
   // Si el RTC ya esta en hora, no gastar una escritura.
   ClockDateTime dt;
   if (clockIsOk() && clockGet(dt)) {
-    int64_t rtcEpoch = localEpoch(dt.year, dt.month, dt.day,
-                                  dt.hour, dt.minute, dt.second);
+    int64_t rtcEpoch = clockLocalEpoch(dt);
     int64_t diff  = ntpEpoch - rtcEpoch;
     int64_t adiff = (diff < 0) ? -diff : diff;
 
@@ -216,6 +188,18 @@ bool timeSyncDiff(int32_t &seconds) {
   }
   seconds = lastDiff;
   return true;
+}
+
+bool timeSyncLocalNow(uint32_t &seconds) {
+  time_t utc = time(nullptr);
+  bool fresh = sntpEver && (millis() - lastSntpAt) <= NTP_FRESH_MS
+               && (uint32_t)utc >= NTP_EPOCH_PLAUSIBLE;
+
+  if (fresh) {
+    seconds = (uint32_t)(utc + TZ_OFFSET_SECONDS);
+    return true;
+  }
+  return clockEpoch(seconds);
 }
 
 int32_t timeSyncAge() {

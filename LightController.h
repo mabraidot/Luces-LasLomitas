@@ -13,7 +13,7 @@
   cualquier accion en el ciclo siguiente) y el sensor se realimenta con la
   propia lampara, oscilando para siempre.
 
-  Los eventos son seis:
+  Los eventos son siete:
 
     Atardecer   nivel bajo el umbral, sostenido, dentro de la franja de
                 encendido y con el disparador armado  -> encender
@@ -23,6 +23,17 @@
     Ventana     el reloj cruza el fin de la ventana   -> apagar, incondicional
     Manual      web o llave                          -> invertir
     Watchdog    demasiadas horas encendido            -> apagar
+    Simulacion  solo en modo ausente: el reloj cruza el
+                inicio o el fin de un encendido del
+                plan de la noche                      -> encender / apagar
+
+  El modo ausente simula presencia mientras la casa esta vacia. Al cruzar la
+  hora de dormir se sortea el plan de la noche: unos pocos encendidos cortos
+  entre la hora de dormir y el fin de la ventana segura. La hora de dormir
+  misma tambien se corre unos minutos al azar cada dia. Los encendidos
+  simulados no habilitan "aclaro" -- se encienden a oscuras, pero nadie los
+  prendio PORQUE estuviera oscuro --, y cualquier evento manual cancela la
+  simulacion de esa noche: si alguien toca la llave, hay alguien en la casa.
 
   El evento "aclaro" existe por un caso concreto: una tormenta oscurece el
   cielo a las cuatro de la tarde, las luces encienden bien, y si se disipa
@@ -131,5 +142,18 @@ bool lightControllerClearUnsafe();
   bien hay que dejar el sensor quieto unos segundos despues de que encienda.
 */
 uint8_t lightControllerLampBoost();
+
+/*
+  Hora de dormir que rige hoy, en minutos desde medianoche. Es la configurada,
+  salvo en modo ausente, donde lleva el corrimiento al azar del dia.
+*/
+uint16_t lightControllerBedtimeToday();
+
+/*
+  Plan del simulador para la web, ya como texto: "23:41-23:52 01:10-01:28",
+  o un estado ("cancelado por uso manual", "sin plan todavia"...). Cadena
+  vacia si el modo ausente esta apagado.
+*/
+const char *lightControllerSimText();
 
 #endif // LIGHTCONTROLLER_H

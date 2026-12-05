@@ -69,6 +69,7 @@ input{background:#0b0f14;color:var(--tx);border:1px solid var(--ln);border-radiu
  padding:7px 8px;font:14px inherit;width:92px;text-align:right;
  font-variant-numeric:tabular-nums}
 input[type=time]{width:112px}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--am)}
 button{background:var(--pan);color:var(--tx);border:1px solid var(--ln);border-radius:8px;
  padding:10px 12px;font:13px inherit;cursor:pointer}
 button.pri{background:var(--am);color:#1a1205;border-color:var(--am);font-weight:600}
@@ -127,6 +128,11 @@ button.mini{padding:6px 9px;font-size:12px;margin-left:6px}
    <div class="frow"><label for="mx">Máximo encendido (horas)</label><input id="mx" type="number" min="0" max="24"></div>
   </div>
   <p class="note">Las luces se encienden al bajar del umbral, solo entre el inicio de la ventana y la hora de dormir. Al final de la ventana se apagan siempre.</p>
+
+  <div class="card">
+   <div class="frow"><label for="ab">Modo ausente (simular presencia)</label><input id="ab" type="checkbox"></div>
+  </div>
+  <p class="note">Con la casa vacía: la hora de dormir se corre hasta 20 minutos al azar cada día y, después, las luces se encienden 2 o 3 veces unos minutos a horas al azar hasta el final de la ventana. Usar la llave o el foco cancela la simulación de esa noche.</p>
   <p class="note" id="hywarn"></p>
 
   <div class="card">
@@ -141,6 +147,8 @@ button.mini{padding:6px 9px;font-size:12px;margin-left:6px}
 
  <div id="dg" hidden>
   <div class="card">
+   <div class="row" id="simrow" style="display:none"><span class="k">Simulación</span><span class="v" id="sim">--<span class="sub" id="btx"></span></span></div>
+   <div class="row"><span class="k">Monitor</span><span class="v" id="mon">--</span></div>
    <div class="row"><span class="k">Último reinicio</span><span class="v" id="rst">--</span></div>
    <div class="row"><span class="k">Encendida hace</span><span class="v" id="up">--</span></div>
    <div class="row"><span class="k">Sincronizó hace</span><span class="v" id="ntp">--</span></div>
@@ -182,6 +190,7 @@ function fill(d){
  $('bt').value=hhmm(d.bt); $('w0').value=hhmm(d.w0); $('w1').value=hhmm(d.w1);
  $('mx').value=Math.round(d.mx/60);
  $('rn').value=d.rn; $('rd').value=d.rd;
+ $('ab').checked=!!d.ab;
 }
 
 function show(d){
@@ -198,7 +207,12 @@ function show(d){
  $('raw').textContent='crudo '+d.r+extra;
  $('dt').textContent=d.t;
  $('dt').className=d.rtc?'v':'v bad';
- $('mode').firstChild.textContent=d.mode;
+ $('mode').firstChild.textContent=d.mode+(d.ab?' · ausente':'');
+ /* El plan de la noche solo tiene sentido con el modo ausente: es lo que
+    permite comprobar, antes de irse, que la simulacion va a pasar. */
+ $('simrow').style.display=d.ab?'':'none';
+ $('sim').firstChild.textContent=d.sim||'--';
+ $('btx').textContent='hoy duerme a las '+hhmm(d.btx);
  $('mode').className=d.rtc?'v':'v bad';
  $('arm').textContent=d.arm?'disparador armado':'disparador desarmado';
  $('why').textContent=d.why;
@@ -225,6 +239,8 @@ function show(d){
  $('sw').textContent=d.sw?'cerrada':'abierta';
  $('wifi').textContent=d.ip+' · '+d.db+' dBm';
  $('rst').textContent=d.rst;
+ $('mon').textContent=d.mon;
+ $('mon').className=/^ok/.test(d.mon)?'v':'v bad';
  $('up').textContent=dur(d.up);
  $('heap').textContent=d.heap+' B';
  /* Informativo: cuanto se ilumina el sensor a si mismo con la lampara. Un
@@ -248,7 +264,15 @@ function plan(){clearTimeout(timer);if(!document.hidden)timer=setTimeout(tick,20
 function tickLog(){
  if($('dg').hidden||document.hidden){logT=setTimeout(tickLog,2000);return}
  fetch('/l',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
-  $('log').textContent=d.lines.join('\n');
+  /* Cada linea llega como [antiguedad en s, texto]. 'now' esta en hora local
+     contada como UTC, asi que los campos getUTC* dan la hora local sin que el
+     huso del celular intervenga. */
+  $('log').textContent=d.lines.map(function(l){
+   if(d.now===null)return 'hace '+dur(l[0])+'  '+l[1];
+   var t=new Date((d.now-l[0])*1000);
+   return pad(t.getUTCDate())+'/'+pad(t.getUTCMonth()+1)+' '+pad(t.getUTCHours())
+    +':'+pad(t.getUTCMinutes())+':'+pad(t.getUTCSeconds())+'  '+l[1];
+  }).join('\n');
  }).catch(function(){}).then(function(){logT=setTimeout(tickLog,5000)});
 }
 
@@ -285,7 +309,8 @@ $('save').addEventListener('click',function(){
  var q='th='+(+$('th').value)+'&hy='+(+$('hy').value)
   +'&bt='+mins($('bt').value)+'&w0='+mins($('w0').value)+'&w1='+mins($('w1').value)
   +'&mx='+((+$('mx').value)*60)
-  +'&rn='+(+$('rn').value)+'&rd='+(+$('rd').value);
+  +'&rn='+(+$('rn').value)+'&rd='+(+$('rd').value)
+  +'&ab='+($('ab').checked?1:0);
  msg('Guardando…');
  fetch('/c?'+q,{method:'POST'}).then(function(r){return r.json()}).then(function(d){
   show(d); fill(d);              /* la placa puede haber recortado algun valor */

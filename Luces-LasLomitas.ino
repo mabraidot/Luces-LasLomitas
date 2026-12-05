@@ -20,6 +20,7 @@
 #include "TimeSync.h"
 #include "Ota.h"
 #include "WebUi.h"
+#include "Monitor.h"
 
 void setup() {
   /*
@@ -47,6 +48,7 @@ void setup() {
   netInit();              // no bloquea aunque no haya router
   otaInit();
   timeSyncInit();
+  monitorInit();          // despues de clockInit: usa la RAM del RTC
   webUiInit();
 }
 
@@ -55,6 +57,7 @@ void loop() {
   netLoop();
   otaLoop();              // primero: una subida en curso manda
   timeSyncLoop();
+  monitorLoop();
   webUiLoop();
   buttonLoop();
   lightSensorLoop();

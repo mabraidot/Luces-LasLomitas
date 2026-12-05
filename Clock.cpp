@@ -262,6 +262,55 @@ const char *clockDateTimeText() {
   return clockDateTimeText(cached);
 }
 
+/*
+  Dias desde 1970-01-01 para una fecha civil (algoritmo de Howard Hinnant).
+
+  Se calcula a mano en lugar de usar mktime() para no depender de la variable
+  TZ: el signo del desplazamiento horario en configTime() de la ESP8266 es una
+  fuente clasica de errores de tres horas, y aca solo hace falta comparar
+  instantes. El desplazamiento se aplica aritmeticamente donde haga falta, que
+  es imposible de confundir.
+*/
+static int32_t daysFromCivil(int32_t y, uint32_t m, uint32_t d) {
+  y -= (m <= 2) ? 1 : 0;
+
+  const int32_t  era = (y >= 0 ? y : y - 399) / 400;
+  const uint32_t yoe = (uint32_t)(y - era * 400);                    // 0..399
+  const uint32_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const uint32_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;        // 0..146096
+
+  return era * 146097 + (int32_t)doe - 719468;
+}
+
+int64_t clockLocalEpoch(const ClockDateTime &dt) {
+  int64_t days = daysFromCivil((int32_t)dt.year, dt.month, dt.day);
+  return days * 86400LL + dt.hour * 3600LL + dt.minute * 60LL + dt.second;
+}
+
+bool clockEpoch(uint32_t &seconds) {
+  if (!ok || !hasCache) {
+    return false;
+  }
+  seconds = (uint32_t)clockLocalEpoch(cached);
+  return true;
+}
+
+bool clockRamRead(void *buffer, uint8_t len) {
+  if (!started) {
+    return false;
+  }
+  rtc.readBufferRAM((uint8_t *)buffer, len);
+  return true;
+}
+
+bool clockRamWrite(const void *buffer, uint8_t len) {
+  if (!started) {
+    return false;
+  }
+  rtc.writeBufferRAM((uint8_t *)buffer, len);
+  return true;
+}
+
 int16_t clockMinuteOfDay() {
   if (!hasCache) {
     return -1;

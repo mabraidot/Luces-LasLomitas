@@ -87,6 +87,29 @@ const char *clockDateTimeText();
 // Igual que la anterior, pero formatea una lectura ya obtenida.
 const char *clockDateTimeText(const ClockDateTime &dt);
 
+/*
+  Segundos desde 1970 de una fecha y hora LOCAL, contadas como si fueran UTC.
+
+  No es un epoch "de verdad" (le faltan las tres horas de Argentina), pero no
+  hace falta: sirve para comparar instantes y para restar, y al formatearlo
+  con los campos UTC de cualquier biblioteca da directamente la hora local.
+*/
+int64_t clockLocalEpoch(const ClockDateTime &dt);
+
+// La ultima lectura buena en esa misma escala. Devuelve false si el reloj no
+// esta respondiendo: una hora vieja de la cache no sirve para fechar nada.
+bool clockEpoch(uint32_t &seconds);
+
+/*
+  RAM con pila del DS1302: 31 bytes que sobreviven a los cortes de luz, y que
+  a diferencia de la EEPROM de la ESP se pueden reescribir sin desgaste. Se
+  leen y escriben siempre desde la direccion 0. Devuelven false si el modulo
+  nunca respondio; el contenido lo valida quien lo usa (el bus no tiene
+  control de errores).
+*/
+bool clockRamRead(void *buffer, uint8_t len);
+bool clockRamWrite(const void *buffer, uint8_t len);
+
 // Minutos desde medianoche de la ultima lectura buena, o -1 si no hay.
 // Es la unidad en la que se configuran la hora limite y la ventana segura.
 int16_t clockMinuteOfDay();

@@ -27,6 +27,17 @@ uint8_t logCount();
 // Devuelve "" si el indice esta fuera de rango.
 const char *logLine(uint8_t index);
 
+/*
+  Antiguedad de una linea en segundos, mismo indice que logLine().
+
+  Se guarda el millis() del momento y no la fecha: este modulo es el mas bajo
+  de todos y no puede depender del reloj. Ademas las primeras lineas del
+  arranque se escriben antes de que el RTC responda. Quien muestra el log
+  convierte la antiguedad a fecha con la hora actual, y asi esas lineas
+  tambien quedan fechadas.
+*/
+uint32_t logLineAge(uint8_t index);
+
 // Total de lineas emitidas desde el arranque, sin importar el tamano del
 // buffer. Sirve para que el navegador detecte si se perdio algo.
 uint32_t logTotal();

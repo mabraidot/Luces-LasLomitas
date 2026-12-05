@@ -20,6 +20,7 @@
 #include "Settings.h"
 #include "LightController.h"
 #include "TimeSync.h"
+#include "Monitor.h"
 
 #include <ESP8266WebServer.h>
 #include <stdarg.h>
@@ -31,7 +32,7 @@ static ESP8266WebServer server(WEB_PORT);
 static char resetReason[24] = "?";
 
 static void sendStatus() {
-  static char status[600];
+  static char status[800];
   char ip[16];
 
   /*
@@ -57,6 +58,7 @@ static void sendStatus() {
            "\"ntpd\":%s,"
            "\"th\":%u,\"hy\":%u,\"bt\":%u,\"w0\":%u,\"w1\":%u,"
            "\"mx\":%u,\"rn\":%u,\"rd\":%u,"
+           "\"ab\":%u,\"btx\":%u,\"sim\":\"%s\",\"mon\":\"%s\","
            "\"ip\":\"%s\",\"db\":%ld,\"up\":%lu,\"heap\":%u,"
            "\"rst\":\"%s\"}",
            relayIsOn() ? 1u : 0u,
@@ -83,6 +85,10 @@ static void sendStatus() {
            (unsigned)cfg.maxOnMinutes,
            (unsigned)cfg.rawNight,
            (unsigned)cfg.rawDay,
+           (unsigned)cfg.absent,
+           (unsigned)lightControllerBedtimeToday(),
+           lightControllerSimText(),
+           monitorStateText(),
            ip,
            (long)netRssi(),
            millis() / 1000UL,
@@ -175,6 +181,8 @@ static void handleConfig() {
   next.maxOnMinutes = argOr("mx", cur.maxOnMinutes);
   next.rawNight     = argOr("rn", cur.rawNight);
   next.rawDay       = argOr("rd", cur.rawDay);
+  next.absent       = (uint8_t)(argOr("ab", cur.absent) ? 1 : 0);
+  next.spare        = 0;
 
   if (settingsSave(next)) {
     // La calibracion pudo cambiar los extremos de la escala: hay que
@@ -228,7 +236,8 @@ static void handleSetTime() {
   sendStatus();
 }
 
-static char    json[LOG_LINES * (LOG_LINE_LEN + 4) + 48];
+// Por linea: el texto, comillas y coma, mas la antiguedad y los corchetes.
+static char    json[LOG_LINES * (LOG_LINE_LEN + 16) + 64];
 static size_t  jsonLen = 0;
 
 /*
@@ -262,13 +271,25 @@ static void jsonAppend(const char *fmt, ...) {
 static void handleLog() {
   // Las lineas ya vienen sanitizadas desde Log.cpp, asi que entran al JSON sin
   // escapar nada.
+  //
+  // Cada linea va con su antiguedad en segundos, y 'now' es la hora actual en
+  // la escala de clockEpoch(): el navegador resta y obtiene la fecha de cada
+  // linea. Sin reloj 'now' va null y la pagina muestra solo la antiguedad.
   uint8_t count = logCount();
 
+  char now[12] = "null";
+  uint32_t epoch;
+  if (timeSyncLocalNow(epoch)) {
+    snprintf(now, sizeof(now), "%lu", (unsigned long)epoch);
+  }
+
   jsonLen = 0;
-  jsonAppend("{\"n\":%lu,\"lines\":[", (unsigned long)logTotal());
+  jsonAppend("{\"n\":%lu,\"now\":%s,\"lines\":[",
+             (unsigned long)logTotal(), now);
 
   for (uint8_t i = 0; i < count; i++) {
-    jsonAppend("%s\"%s\"", (i == 0) ? "" : ",", logLine(i));
+    jsonAppend("%s[%lu,\"%s\"]", (i == 0) ? "" : ",",
+               (unsigned long)logLineAge(i), logLine(i));
   }
 
   jsonAppend("]}");

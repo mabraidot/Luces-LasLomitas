@@ -25,6 +25,14 @@ struct SettingsData {
   uint16_t maxOnMinutes;  // maximo encendido continuo; 0 = desactivado
   uint16_t rawNight;      // calibracion: crudo de noche, lampara apagada
   uint16_t rawDay;        // calibracion: crudo al mediodia, en su posicion
+  uint8_t  absent;        // modo ausente: simular presencia (0/1)
+
+  /*
+    Relleno explicito, siempre en cero. Sin el, el compilador agrega un byte
+    invisible para alinear la estructura, y ese byte con basura entraria en el
+    CRC y en el memcmp que decide si hay que escribir la flash.
+  */
+  uint8_t  spare;
 };
 
 // Carga desde EEPROM, o los valores por defecto si no hay nada valido.
