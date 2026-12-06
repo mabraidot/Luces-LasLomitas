@@ -3,12 +3,33 @@
 
   Por ahora solo DHCP. La IP fija con caida a DHCP entra cuando esten los
   datos de la red de instalacion (subred y gateway del Starlink).
+
+  Red de fabrica como respaldo
+  ----------------------------
+  Una vez, con la tension de la red fluctuando, el router de Starlink arranco
+  en su configuracion de fabrica: la red propia desaparece y en su lugar queda
+  una red ABIERTA llamada STARLINK. Sin respaldo, la placa queda sin internet
+  hasta que alguien vaya a reconfigurar el router, y el latido de healthchecks
+  se corta igual que en un corte de luz: justo la confusion que el monitor
+  tiene que evitar.
+
+  Por eso, cada vez que falla un intento con la red propia, antes de esperar
+  se prueba la red de fabrica. Pero solo la del router PROPIO: WiFi.begin()
+  recibe el BSSID (la MAC de la radio del router), que no cambia al volver a
+  fabrica. Cualquier otra red que se llame STARLINK, de un vecino o armada a
+  proposito, se ignora. El BSSID se aprende solo, al conectarse a la red
+  propia, y queda en la EEPROM; hasta la primera conexion no hay respaldo.
+
+  No hace falta volver a la red propia "en segundo plano": el router levanta
+  una red o la otra, nunca las dos. Al reconfigurarlo, STARLINK desaparece, se
+  pierde la conexion y el ciclo de reintentos empieza por la red propia.
 */
 
 #include "Net.h"
 #include "Config.h"
 #include "Secrets.h"
 #include "Log.h"
+#include "Settings.h"
 
 #include <ESP8266WiFi.h>
 #include <ESP8266mDNS.h>
@@ -30,12 +51,17 @@ static bool     lowHeap     = false;
 static bool     mdnsUp      = false;
 static bool     nbnsUp      = false;
 
+// Respaldo: el intento o la conexion actual es a la red de fabrica.
+static bool     fallback    = false;
+static bool     haveRouter  = false;   // hay un BSSID aprendido
+static uint8_t  router[6];
+
 static void setState(NetState next) {
   state   = next;
   stateAt = millis();
 }
 
-static void startConnecting() {
+static void startConnecting(bool toFallback) {
   /*
     WiFi.persistent(false) es obligatorio y no es un detalle de estilo.
 
@@ -75,8 +101,47 @@ static void startConnecting() {
   // modos de falla.
   WiFi.setAutoReconnect(true);
 
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  fallback = toFallback;
+  if (toFallback) {
+    // Sin contrasena y fijada al BSSID del router propio (ver arriba).
+    WiFi.begin(NET_FALLBACK_SSID, nullptr, 0, router);
+  } else {
+    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  }
   setState(NET_CONNECTING);
+}
+
+static void formatBssid(char *out, size_t size, const uint8_t *b) {
+  snprintf(out, size, "%02X:%02X:%02X:%02X:%02X:%02X",
+           b[0], b[1], b[2], b[3], b[4], b[5]);
+}
+
+// Anota el router por el que se conecto a la red propia. Settings solo
+// escribe la flash si es distinto del guardado: en la practica, una vez.
+static void learnRouter() {
+  const uint8_t *bssid = WiFi.BSSID();
+  if (haveRouter && memcmp(router, bssid, sizeof(router)) == 0) {
+    return;
+  }
+  memcpy(router, bssid, sizeof(router));
+  haveRouter = true;
+  settingsSaveRouterBssid(router);
+
+  char text[18];
+  formatBssid(text, sizeof(text), router);
+  logPrintf("WiFi: router registrado para el respaldo, %s", text);
+}
+
+// mDNS y NetBIOS anuncian "luces" a toda la red: en la de fabrica, no.
+static void stopLocalServices() {
+  if (mdnsUp) {
+    MDNS.end();
+    mdnsUp = false;
+  }
+  if (nbnsUp) {
+    NBNS.end();
+    nbnsUp = false;
+  }
 }
 
 /*
@@ -95,6 +160,18 @@ static void resetRadio() {
 
 static void announceConnected() {
   IPAddress ip = WiFi.localIP();
+
+  if (fallback) {
+    stopLocalServices();
+    logPrintf("WiFi: conectado a %s, la red de fabrica del router", NET_FALLBACK_SSID);
+    logPrintf("  El router de Starlink volvio a fabrica: reconfigurarlo");
+    logPrintf("  IP:      %s", ip.toString().c_str());
+    logPrintf("  Senal:   %ld dBm", (long)WiFi.RSSI());
+    logPrintf("  Solo salida: sin web, sin OTA, sin mDNS");
+    return;
+  }
+
+  learnRouter();
 
   // Se imprime en CADA reconexion, no solo la primera: con DHCP la IP puede
   // cambiar, y este cartel es la unica forma de enterarse desde el monitor.
@@ -189,7 +266,10 @@ static void checkHealth() {
 static void updateLed() {
   bool on;
 
-  if (state == NET_CONNECTED) {
+  if (state == NET_CONNECTED && fallback) {
+    // Avisa en el lugar por que la web no contesta: hay que reconfigurar el router.
+    on = ((millis() / NET_BLINK_FALLBACK_MS) % 2) == 0;
+  } else if (state == NET_CONNECTED) {
     on = true;
   } else {
     on = ((millis() / NET_BLINK_MS) % 2) == 0;
@@ -208,8 +288,13 @@ void netInit() {
   weakSignal  = false;
   lowHeap     = false;
 
+  haveRouter = settingsRouterBssid(router);
+  if (!haveRouter) {
+    logPrintf("WiFi: sin router registrado, respaldo %s inactivo", NET_FALLBACK_SSID);
+  }
+
   logPrintf("WiFi: conectando a %s", WIFI_SSID);
-  startConnecting();
+  startConnecting(false);
 }
 
 void netLoop() {
@@ -229,9 +314,15 @@ void netLoop() {
         break;
       }
       if (now - stateAt >= NET_CONNECT_TIMEOUT_MS) {
+        WiFi.disconnect();
+        // Fallo la red propia: antes de esperar, una pasada por la de fabrica.
+        // Sin log: con el router en orden falla siempre, y llenaria el buffer.
+        if (!fallback && haveRouter) {
+          startConnecting(true);
+          break;
+        }
         failures++;
         logPrintf("WiFi: sin conexion, reintento en %lu s", waitMs / 1000);
-        WiFi.disconnect();
         setState(NET_WAITING);
       }
       break;
@@ -250,7 +341,7 @@ void netLoop() {
       if (failures > 0 && (failures % NET_RADIO_RESET_TRIES) == 0) {
         resetRadio();
       }
-      startConnecting();
+      startConnecting(false);   // cada ciclo empieza por la red propia
       break;
 
     case NET_CONNECTED:
@@ -277,6 +368,10 @@ bool netIsConnected() {
   return state == NET_CONNECTED && WiFi.status() == WL_CONNECTED;
 }
 
+bool netIsFallback() {
+  return fallback && netIsConnected();
+}
+
 IPAddress netIP() {
   if (!netIsConnected()) {
     return IPAddress(0, 0, 0, 0);
@@ -293,7 +388,7 @@ int32_t netRssi() {
 
 const char *netStateText() {
   switch (state) {
-    case NET_CONNECTED:  return "conectado";
+    case NET_CONNECTED:  return fallback ? "red de fabrica" : "conectado";
     case NET_CONNECTING: return "buscando";
     default:             return "esperando";
   }

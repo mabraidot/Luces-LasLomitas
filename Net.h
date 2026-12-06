@@ -22,6 +22,14 @@ void netLoop();
 
 bool netIsConnected();
 
+/*
+  Conectado, pero a la red de fabrica del router propio (STARLINK, abierta).
+  Es una red sin cifrar a la que se puede sumar cualquiera en el alcance, asi
+  que mientras dure la placa solo sale hacia internet: la web, la OTA, mDNS y
+  NetBIOS se apagan. Ver Net.cpp.
+*/
+bool netIsFallback();
+
 // Direccion asignada, o 0.0.0.0 si no hay conexion.
 IPAddress netIP();
 

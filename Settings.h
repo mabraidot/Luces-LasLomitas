@@ -54,4 +54,15 @@ bool settingsSave(const SettingsData &next);
 // Vuelve a los valores por defecto y los guarda.
 void settingsReset();
 
+/*
+  Router conocido: el BSSID (MAC de la radio) del router por el que la placa
+  se conecto a la red propia. Net lo usa para reconocer ese mismo router
+  cuando vuelve a fabrica y levanta la red abierta STARLINK (ver Net.cpp).
+
+  No es un ajuste: no se edita desde la web ni vuelve con settingsReset(). Va
+  en un bloque propio de la EEPROM para no tocar el formato de los ajustes.
+*/
+bool settingsRouterBssid(uint8_t out[6]);           // false si no hay ninguno
+void settingsSaveRouterBssid(const uint8_t bssid[6]); // escribe solo si cambio
+
 #endif // SETTINGS_H

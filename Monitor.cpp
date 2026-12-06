@@ -66,10 +66,16 @@ static bool     offPending = false;
 static uint32_t offStart   = 0;
 static uint32_t offEnd     = 0;
 
+// Router en fabrica a informar (ver Net.cpp). 'routerAt' es 0 sin hora.
+static bool     wasFallback   = false;
+static bool     routerPending = false;
+static uint32_t routerAt      = 0;
+
 // Partes de las URLs de Secrets.h.
 static bool     enabled = false;
 static char     host[40];
 static char     pathPing[80];
+static char     pathFail[88];
 static char     pathLog[88];
 
 static IPAddress hostIp;
@@ -278,10 +284,48 @@ static bool sendOffline() {
   return true;
 }
 
+static bool sendRouter() {
+  char text[120];
+  char at[16];
+
+  if (routerAt != 0) {
+    formatTime(at, sizeof(at), routerAt);
+    snprintf(text, sizeof(text),
+             "router en configuracion de fabrica (red %s) desde %s",
+             NET_FALLBACK_SSID, at);
+  } else {
+    snprintf(text, sizeof(text), "router en configuracion de fabrica (red %s)",
+             NET_FALLBACK_SSID);
+  }
+
+  if (!post(pathLog, text)) {
+    return false;
+  }
+  logPrintf("Monitor: informado %s", text);
+  routerPending = false;
+  return true;
+}
+
 static bool sendPing() {
   char text[96];
   char up[24];
   formatDuration(up, sizeof(up), millis() / 1000UL);
+
+  /*
+    En la red de fabrica el latido va a /fail: healthchecks marca el check
+    caido y manda el mail en el momento, con este texto, en lugar de esperar
+    a que deje de llegar. Asi no se confunde con un corte de luz. Al volver a
+    la red propia, el primer latido normal lo da por recuperado.
+
+    Sin estado de la luz ni del modo ausente: la red es abierta y el envio va
+    en texto plano, cualquiera en el alcance lo puede leer.
+  */
+  if (netIsFallback()) {
+    snprintf(text, sizeof(text),
+             "router en fabrica, conectado a %s; encendida hace %s, %ld dBm",
+             NET_FALLBACK_SSID, up, (long)netRssi());
+    return post(pathFail, text);
+  }
 
   snprintf(text, sizeof(text), "luz %s, ausente %s, encendida hace %s, %ld dBm, %u B",
            relayIsOn() ? "on" : "off",
@@ -295,8 +339,10 @@ static bool sendPing() {
 
 void monitorInit() {
   enabled = splitUrl(HC_PING_LATIDO, host, sizeof(host), pathPing, sizeof(pathPing))
+            && splitUrl(HC_PING_LATIDO, host, sizeof(host), pathFail, sizeof(pathFail) - 5)
             && splitUrl(HC_PING_EVENTOS, host, sizeof(host), pathLog, sizeof(pathLog) - 4);
   if (enabled) {
+    strcat(pathFail, "/fail");
     strcat(pathLog, "/log");
   } else {
     logPrintf("Monitor: URLs invalidas en Secrets.h (solo http://), desactivado");
@@ -372,6 +418,16 @@ void monitorLoop() {
     return;
   }
 
+  // Router en fabrica: se informa una vez por cada vez que pasa, aunque el
+  // informe salga recien al volver a la red propia.
+  bool fallback = netIsFallback();
+  if (fallback && !wasFallback) {
+    routerPending = true;
+    uint32_t epoch;
+    routerAt = timeSyncLocalNow(epoch) ? epoch : 0;
+  }
+  wasFallback = fallback;
+
   // Al (re)conectar el WiFi, probar enseguida en lugar de esperar el periodo.
   bool connected = netIsConnected();
   if (connected && !wasConnected) {
@@ -397,6 +453,8 @@ void monitorLoop() {
     ok = sendReboot();
   } else if (offPending) {
     ok = sendOffline();
+  } else if (routerPending) {
+    ok = sendRouter();
   } else {
     ok = sendPing();
   }
@@ -421,7 +479,7 @@ void monitorLoop() {
       lastOkEpoch = epoch;
     }
 
-    bool more = (ram.count > 0 && ram.end[0] != 0) || offPending;
+    bool more = (ram.count > 0 && ram.end[0] != 0) || offPending || routerPending;
     nextTryAt = now + (more ? MON_QUEUE_GAP_MS : MON_PING_PERIOD_MS);
   } else {
     if (fails == 0) {
@@ -453,7 +511,7 @@ const char *monitorStateText() {
     snprintf(text, sizeof(text), "todavia sin enviar");
   }
 
-  uint8_t pending = ram.count + (offPending ? 1 : 0);
+  uint8_t pending = ram.count + (offPending ? 1 : 0) + (routerPending ? 1 : 0);
   if (pending > 0) {
     size_t len = strlen(text);
     snprintf(text + len, sizeof(text) - len, ", %u pendiente(s)", (unsigned)pending);

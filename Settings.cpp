@@ -21,6 +21,23 @@ struct Stored {
 };
 
 /*
+  Bloque del router conocido, en un lugar fijo despues de los ajustes. Los
+  ajustes pueden crecer hasta ROUTER_OFFSET sin pisarlo.
+*/
+#define ROUTER_MAGIC   0x52545231UL   // "RTR1"
+#define ROUTER_OFFSET  40
+
+struct RouterStored {
+  uint32_t magic;
+  uint8_t  bssid[6];
+  uint16_t crc;          // CRC-16 de 'bssid'
+};
+
+static_assert(sizeof(Stored) <= ROUTER_OFFSET, "los ajustes pisan el bloque del router");
+static_assert(ROUTER_OFFSET + sizeof(RouterStored) <= SETTINGS_EEPROM,
+              "el bloque del router no entra en la EEPROM reservada");
+
+/*
   El formato anterior, solo para migrarlo. La version 2 agrego el modo
   ausente; sin esta migracion, cambiar la version cargaria los valores por
   defecto y se perderia la calibracion del sensor, que es lo unico que no se
@@ -225,4 +242,31 @@ void settingsReset() {
   sanitize(current);
   write();
   logPrintf("Ajustes: vueltos a los valores por defecto");
+}
+
+bool settingsRouterBssid(uint8_t out[6]) {
+  RouterStored stored;
+  EEPROM.get(ROUTER_OFFSET, stored);
+
+  if (stored.magic != ROUTER_MAGIC
+      || stored.crc != crc16(stored.bssid, sizeof(stored.bssid))) {
+    return false;
+  }
+  memcpy(out, stored.bssid, sizeof(stored.bssid));
+  return true;
+}
+
+void settingsSaveRouterBssid(const uint8_t bssid[6]) {
+  uint8_t known[6];
+  if (settingsRouterBssid(known) && memcmp(known, bssid, sizeof(known)) == 0) {
+    return;   // el mismo router de siempre: no gastar un ciclo de flash
+  }
+
+  RouterStored stored;
+  stored.magic = ROUTER_MAGIC;
+  memcpy(stored.bssid, bssid, sizeof(stored.bssid));
+  stored.crc = crc16(stored.bssid, sizeof(stored.bssid));
+
+  EEPROM.put(ROUTER_OFFSET, stored);
+  EEPROM.commit();
 }

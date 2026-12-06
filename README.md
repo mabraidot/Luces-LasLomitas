@@ -476,6 +476,29 @@ pierde el estado.
 Reinicio de la radio cada 10 fallos, porque la pila WiFi de la ESP8266 se traba
 en algunos estados y no sale sola.
 
+### Respaldo: la red de fábrica del router
+
+Si el router de Starlink vuelve a la configuración de fábrica (pasó una vez, con
+la tensión fluctuando), la red propia desaparece y en su lugar queda una red
+**abierta** llamada `STARLINK`. Sin respaldo, el latido se cortaría igual que en
+un corte de luz.
+
+Cada vez que falla un intento con la red propia, antes de esperar se prueba
+`STARLINK`, pero **solo la del router propio**: la conexión se fija a su BSSID
+(la MAC de la radio), que no cambia al volver a fábrica. Otra red con el mismo
+nombre se ignora. El BSSID se aprende solo en la primera conexión a la red
+propia y queda en la EEPROM (bloque aparte de los ajustes, se escribe solo si
+cambia el router); el log muestra `router registrado para el respaldo`.
+
+En la red de fábrica la placa **solo sale hacia internet**: se apagan la web, la
+OTA, mDNS y NetBIOS, porque la red no tiene cifrado y cualquiera en el alcance
+podría usar la web, que no tiene contraseña. El LED parpadea rápido, y el
+latido va a `/fail` (ver [Monitor de cortes](#monitor-de-cortes)).
+
+No hace falta volver "en segundo plano": el router levanta una red o la otra.
+Al reconfigurarlo, `STARLINK` desaparece y el ciclo vuelve a empezar por la
+red propia.
+
 Tres detalles de la ESP8266 que hay que resolver a mano:
 
 **`WiFi.persistent(false)`** es obligatorio. Por defecto el SDK escribe las
@@ -646,6 +669,14 @@ eventos sí, y con la duración medida por la placa, no la que ve el servidor (q
 suma los minutos que tarda Starlink en reconectar). Los informes de cortes
 pendientes también se guardan en la RAM del RTC: si se vuelve a cortar antes de
 que vuelva internet, el primero no se pierde.
+
+**Router en fábrica:** conectada a la red `STARLINK` (ver
+[Red](#respaldo-la-red-de-fábrica-del-router)), el latido va a `/fail` con el
+texto `router en fabrica, ...`: healthchecks marca el check caído y manda el mail
+en el momento, distinguible de un corte de luz por ese texto. Al volver a la red
+propia, el primer latido normal lo da por recuperado. Además queda en eventos
+`router en configuracion de fabrica (red STARLINK) desde ...`. En esa red el
+latido no lleva el estado de la luz ni del modo ausente: va sin cifrar.
 
 Una caída de internet con la placa encendida se informa recién con dos fallas
 seguidas (Starlink tiene microcortes), desde el último contacto bueno hasta la

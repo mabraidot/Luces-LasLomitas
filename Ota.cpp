@@ -52,6 +52,20 @@ void otaLoop() {
     arranque su propio responder mDNS: el de Net ya esta corriendo, y dos
     responders en la misma placa se pelean el puerto multicast.
   */
+  /*
+    En la red de fabrica, sin OTA (ver Net.h). Tiene contrasena, pero el
+    puerto UDP abierto acumula lo que llegue mientras no se lo atiende: se
+    cierra, y se vuelve a abrir al volver a la red propia.
+  */
+  if (netIsFallback()) {
+    if (started) {
+      ArduinoOTA.end();
+      started = false;
+      logPrintf("OTA: apagada en la red de fabrica");
+    }
+    return;
+  }
+
   if (!started) {
     if (!netIsConnected()) {
       return;

@@ -333,5 +333,27 @@ void webUiInit() {
 }
 
 void webUiLoop() {
-  server.handleClient();
+  /*
+    En la red de fabrica (abierta, ver Net.h) la web se apaga del todo: no
+    tiene contrasena, y cualquiera en el alcance podria prender las luces o
+    ver que el modo ausente esta activo. No alcanza con dejar de atender: el
+    puerto seguiria aceptando conexiones, que se acumulan sin respuesta.
+  */
+  static bool serving = true;
+  bool allowed = !netIsFallback();
+
+  if (allowed != serving) {
+    serving = allowed;
+    if (serving) {
+      server.begin();
+      logPrintf("Web: servidor de vuelta en el puerto %u", WEB_PORT);
+    } else {
+      server.stop();
+      logPrintf("Web: servidor apagado en la red de fabrica");
+    }
+  }
+
+  if (serving) {
+    server.handleClient();
+  }
 }

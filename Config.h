@@ -96,6 +96,12 @@
 #define NET_HEAP_LOW_BYTES    8000     // debajo de esto la ESP se reinicia sola
 #define NET_HEAP_OK_BYTES     12000    // idem histeresis, para no alternar los avisos
 #define NET_BLINK_MS          400      // parpadeo del LED buscando red
+#define NET_BLINK_FALLBACK_MS 100      // parpadeo rapido: conectado a la red de fabrica
+
+// Red que levanta el router de Starlink cuando vuelve a la configuracion de
+// fabrica: abierta, sin contrasena. Solo se usa con el BSSID del router propio
+// (ver Net.cpp).
+#define NET_FALLBACK_SSID     "STARLINK"
 
 // ---- Ajustes: valores por defecto ---------------------------------------
 // Solo se usan con la EEPROM virgen. Despues manda lo guardado, que se edita
