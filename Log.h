@@ -30,7 +30,7 @@ const char *logLine(uint8_t index);
 /*
   Antiguedad de una linea en segundos, mismo indice que logLine().
 
-  Se guarda el millis() del momento y no la fecha: este modulo es el mas bajo
+  Se guardan los segundos desde el arranque y no la fecha: este modulo es el mas bajo
   de todos y no puede depender del reloj. Ademas las primeras lineas del
   arranque se escriben antes de que el RTC responda. Quien muestra el log
   convierte la antiguedad a fecha con la hora actual, y asi esas lineas

@@ -8,7 +8,7 @@
 #include <stdarg.h>
 
 static char     lines[LOG_LINES][LOG_LINE_LEN];
-static uint32_t stamps[LOG_LINES];   // millis() de cada linea (ver Log.h)
+static uint32_t stamps[LOG_LINES];   // segundos desde el arranque (ver Log.h)
 static uint8_t  next  = 0;   // donde se escribe la proxima linea
 static uint8_t  count = 0;   // cuantas hay disponibles (se satura en LOG_LINES)
 static uint32_t total = 0;
@@ -33,9 +33,17 @@ void logInit() {
   lines[0][0] = '\0';
 }
 
+/*
+  Segundos desde el arranque. No sale de millis(), que da la vuelta a los 49
+  dias: una linea mas vieja que eso pasaria a mostrar una fecha falsa.
+*/
+static uint32_t uptimeSeconds() {
+  return (uint32_t)(micros64() / 1000000ULL);
+}
+
 void logPrintf(const char *fmt, ...) {
   char *target = lines[next];
-  stamps[next] = millis();
+  stamps[next] = uptimeSeconds();
 
   va_list args;
   va_start(args, fmt);
@@ -81,8 +89,7 @@ uint32_t logLineAge(uint8_t index) {
   if (index >= count) {
     return 0;
   }
-  // Resta sin signo: sobrevive al desborde de millis() a los 49 dias.
-  return (millis() - stamps[slot(index)]) / 1000UL;
+  return uptimeSeconds() - stamps[slot(index)];
 }
 
 uint32_t logTotal() {
