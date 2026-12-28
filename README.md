@@ -4,6 +4,10 @@ Controlador automático de luces exteriores sobre **ESP8266 NodeMCU v1**.
 Enciende al oscurecer, apaga a una hora configurable, y se maneja desde una
 tecla de pared o desde una página web que sirve la propia placa en la red local.
 
+Trabaja junto con **Termometro-LasLomitas**: le pide la hora, y le ofrece la
+temperatura, la humedad y la presión del exterior. Los cortes de luz y de
+internet los vigila el termómetro.
+
 En una línea: **al oscurecer se encienden; a la hora de dormir se apagan; una
 acción manual manda hasta el próximo evento.**
 
@@ -64,8 +68,12 @@ instalación: los tres circuitos comparten los rieles L y N.
       5V (F1, +V) ------| VIN                 |
       GND (F1, -V) -----| GND     NodeMCU v1  |
                         |                     |
-                        | 3V3 |----+------------> DS1302  VCC2
+                        | 3V3 |----+------------> MCU-680  VCC y CS
+                        |          +---[4,7k]---> SDA  (pull-up)
+                        |          +---[4,7k]---> SCL  (pull-up)
                         |          +------------> LDR, extremo alto
+                        |                     |
+                        | GND |-----------------> MCU-680  GND
                         |                     |
                         |  A0 |--- LDR ------> 3V3
                         |     |--- 10k ------> GND
@@ -73,11 +81,37 @@ instalación: los tres circuitos comparten los rieles L y N.
                         |  D1 |--------------> IN   del modulo de rele
                         |  D2 |--------------> divisor de la tecla
                         |  D4 |  LED interno, no se cablea
-                        |  D5 |--------------> CLK  DS1302
-                        |  D6 |--------------> DAT  DS1302
-                        |  D7 |--------------> RST  DS1302
+                        |  D5 |--------------> SCL  MCU-680
+                        |  D6 |--------------> SDA  MCU-680
+                        |  D7 |  libre
                         +=====================+
 ```
+
+**Sensor de temperatura (MCU-680, BME680 con el regulador puenteado):**
+
+```
+      3V3 (NodeMCU) ---+--------+--------+---------+-----> VCC
+                       |        |        |         +-----> CS   (obligatorio)
+                     [4,7k]   [4,7k]   100nF
+                       |        |        |
+      D5 (GPIO14) -----+--------|--------|---------------> SCL
+      D6 (GPIO12) --------------+--------|---------------> SDA
+                                         |
+      GND ------------------------------+----------------> GND
+                                                           SDO  sin conectar
+```
+
+El capacitor de 100 nF es opcional y va del lado del sensor.
+
+Si la placa todavía tiene el DS1302, su cable se reutiliza:
+
+| Cable del DS1302 | Pasa a |
+|---|---|
+| VCC2 (3V3) | VCC, y un puente a CS |
+| GND | GND |
+| CLK (D5) | SCL |
+| DAT (D6) | SDA |
+| RST (D7) | se quita |
 
 **Riel del relé, separado del de la placa:**
 
@@ -112,9 +146,9 @@ queda corto.
 | D1 | 5 | Relé | Lógica inversa: LOW = encendido |
 | D2 | 4 | Tecla de pared | `INPUT`, vía divisor desde F2; cerrada = HIGH |
 | D4 | 2 | LED de estado | `LED_BUILTIN`, lógica inversa |
-| D5 | 14 | RTC DS1302 — SCLK | |
-| D6 | 12 | RTC DS1302 — I/O | |
-| D7 | 13 | RTC DS1302 — CE | |
+| D5 | 14 | I2C SCL — BME680 | Pull-up de 4,7k a 3V3 |
+| D6 | 12 | I2C SDA — BME680 `0x77` | Pull-up de 4,7k a 3V3 |
+| D7 | 13 | *libre* | Sin restricciones de arranque |
 | A0 | ADC | LDR | Divisor con 10k a GND |
 | D0 | 16 | *libre* | No usar: ver abajo |
 | D8 | 15 | *libre* | No usar: ver abajo |
@@ -123,7 +157,7 @@ queda corto.
 
 ## Lo que no se ve en el diagrama
 
-Ocho decisiones que costaron encontrar y que el dibujo no muestra.
+Las decisiones que costaron encontrar y que el dibujo no muestra.
 
 **El relé va en D1, no en D0.** GPIO16 vive en el dominio RTC y su estado
 durante el reset no está garantizado, lo que con lógica inversa significa relé
@@ -148,7 +182,7 @@ negativos, el divisor de la tecla no tiene referencia y la lectura de D2 no
 significa nada. Es el error más fácil de cometer y el más difícil de
 diagnosticar, porque a veces "casi" funciona por acoplamiento capacitivo.
 
-**El AMS1117 alimenta solo la bobina.** El RTC y el divisor del LDR van al 3V3
+**El AMS1117 alimenta solo la bobina.** El BME680 y el divisor del LDR van al 3V3
 del NodeMCU. El ADC del ESP8266 no mide de forma ratiométrica, así que si el LDR
 colgara del riel del relé, cada conmutación metería un escalón en la lectura de
 luz — un error *correlacionado con el estado del relé*, justo lo que la lógica
@@ -166,8 +200,35 @@ placa. Los números dicen que no importa — 5 a 20 mΩ dan 0,7 a 2,6 mV con
 132 mA, contra 3,22 mV que vale una cuenta del ADC. Lo ideal teórico sería masa
 en estrella al borne `[-V]` de F1, pero no justifica rehacer el cableado.
 
-**El DS1302 se alimenta con 3V3, no con 5 V.** D5/D6/D7 no toleran 5 V y las
-lecturas del bus salen corruptas.
+**El I2C va en D5/D6, no en D1/D2 como en el termómetro.** Los dos aparatos
+usan el mismo sensor pero el cableado **no se copia**: acá D1 es el relé y D2 la
+tecla. Con SCL en D1, cada medición conmutaría las luces.
+
+**Los pull-ups hay que ponerlos.** En el termómetro el bus lo comparte el módulo
+del DS3231, que trae los suyos. Acá el sensor está solo, y los internos de la
+ESP8266 (decenas de kΩ) son débiles para un tramo de cable. Si el módulo trae
+resistencias propias quedan en paralelo y no molestan.
+
+**El sensor va a 3V3 del NodeMCU, nunca a 5 V ni al AMS1117.** Con el regulador
+puenteado, VCC llega directo al chip, que soporta 3,6 V como máximo; conviene
+marcar el módulo ("SOLO 3V3"). Y el riel del AMS1117 lleva el ruido de la bobina.
+
+**CS a 3V3, siempre.** El BME680 elige entre I2C y SPI según CS al encender. Al
+aire puede arrancar en SPI y no responder hasta cortarle la alimentación.
+
+**Si el sensor no aparece**, el log dice cómo están las líneas:
+
+| Log | Qué revisar |
+|---|---|
+| `lineas libres, nadie contesta` | Alimentación, CS, SDA y SCL cruzados, un cable cortado |
+| `SDA (D6) fija en 0`, `SCL (D5) fija en 0` | Un corto a GND, o el módulo sin alimentar |
+| `SDA estaba trabada, la destrabe` | Nada: la placa se reinició en medio de una lectura y se recuperó sola |
+
+Lo busca cada 10 s, así que no hace falta reiniciar.
+
+**Dónde va el sensor.** Fuera de la caja, a la sombra y ventilado, protegido de
+la lluvia y lejos de la lámpara: el sol, la ESP8266 y la lámpara lo calientan.
+Cable de 10 a 30 cm, separado del de 220 V.
 
 ---
 
@@ -273,9 +334,10 @@ crudo**. No alcanza un parpadeo.
 
 Al energizar, el controlador no sabe nada del pasado y tiene que deducir cómo
 arrancar. No hace falta ninguna lógica especial: alcanza con relé apagado,
-`duskArmed = true`, y no evaluar nada hasta que el sensor esté asentado.
+`duskArmed = true`, y no evaluar nada hasta que el sensor esté asentado y
+haya hora (ver [Sin hora](#sin-hora)).
 
-| Hora del arranque | Nivel | Resultado a los ~5 s |
+| Hora del arranque | Nivel | Resultado al llegar la hora |
 |---|---|---|
 | 21:00 (en la franja) | bajo | **enciende** — recuperación tras un corte |
 | 17:00 | alto | apagado, enciende al atardecer |
@@ -297,7 +359,7 @@ Los eventos de reloj se detectan por **flanco**, y eso deja un hueco: si lo que
 cambia no es la hora sino la *referencia*, el cruce no ocurre nunca.
 
 - Se mueve la hora de dormir a una **ya pasada**: el reloj no vuelve a cruzarla.
-- **NTP corrige el RTC** saltando por encima de la hora de dormir.
+- **Una puesta en hora** salta por encima de la hora de dormir.
 
 En los dos casos las luces se quedarían encendidas hasta el cierre de la
 ventana. Se ve como "el modo manual no se suelta nunca", pero no hay ningún modo
@@ -309,16 +371,23 @@ referencia, acotada de dos maneras: **solo puede apagar, nunca encender**, y
 comprueba es `[hora de dormir, fin de ventana)`, así que un encendido manual de
 las 10 de la mañana sobrevive a que se edite cualquier ajuste.
 
-### Si el RTC no responde
+### Sin hora
 
-Modo degradado: el atardecer dispara igual ignorando la franja, "aclaró" sigue
-funcionando —no necesita reloj—, y el apagado queda a cargo del watchdog con
-`maxOnMinutes` reducido a **6 h**. Se sostiene solo día tras día: apaga cerca de
-la 1, el nivel sigue bajo así que no rearma, al amanecer rearma o apaga por
-"aclaró", y al atardecer siguiente enciende.
+La placa no tiene reloj con pila: después de un corte de luz arranca sin hora, y
+la recibe cuando vuelve el WiFi (ver [La hora](#la-hora)).
 
-Con el RTC muerto el dispositivo sigue haciendo su trabajo principal; solo
-pierde precisión en el horario de apagado.
+**Los primeros 10 minutos la espera sin encender por el atardecer.** Si no, un
+corte a las 3 de la mañana prendería las luces: también está oscuro. En cuanto
+llega la hora decide, y si corresponde enciende en el momento. La tecla funciona
+siempre.
+
+**Pasados 10 minutos sin hora trabaja en modo degradado**: el atardecer dispara
+ignorando la franja, "aclaró" sigue funcionando —no necesita reloj—, y el
+apagado queda a cargo del watchdog con `maxOnMinutes` reducido a **6 h**. Cuando
+la hora llega, apaga si ya pasó la hora de dormir.
+
+Una vez en hora, perder el WiFi no importa: la ESP sigue contando sola y deriva
+unos segundos por día.
 
 ### Modo ausente: simular presencia
 
@@ -343,11 +412,11 @@ Reglas que lo acotan:
   le sube el sensor, "aclaró" apagaría a los dos minutos, la comprobación
   concluiría que realimenta y lo dejaría desactivado el resto del viaje.
 - **El apagado del plan sólo apaga lo que prendió el plan**, y tiene además un
-  tope de 25 min por `millis()`: si el RTC deja de responder en medio de un
-  encendido, su apagado —un evento de reloj— no llegaría nunca.
+  tope de 25 min por `millis()`: si la hora salta en medio de un
+  encendido, el cruce que lo apaga podría no ocurrir nunca.
 - **Un evento manual cancela la simulación hasta el día siguiente.** Si alguien
   toca la llave o el foco, hay alguien en la casa.
-- **Corte de luz a mitad de la noche:** al arrancar dentro del tramo se sortea
+- **Corte de luz a mitad de la noche:** al recibir la hora dentro del tramo se sortea
   un plan para lo que queda.
 
 El plan de la noche se ve en Diagnóstico. Para probarlo sin esperar: poner la
@@ -431,11 +500,11 @@ ni objetos globales expuestos. El `.ino` no tiene lógica: solo llama a los
 | `Button.*` | D2, antirrebote, flancos en modo latching |
 | `Settings.*` | EEPROM con magic + versión + CRC |
 | `LightSensor.*` | A0: sobremuestreo, EMA, mapeo logarítmico |
-| `Clock.*` | RTC DS1302, con caché y reintento no bloqueante |
+| `Clock.*` | La hora local: conversiones, textos y cruces de minuto |
+| `Climate.*` | El BME680, con el driver del termómetro |
 | `LightController.*` | **El cerebro.** La máquina de eventos |
 | `Net.*` | WiFi con backoff, mDNS, NetBIOS, LED de estado |
-| `TimeSync.*` | NTP → RTC |
-| `Monitor.*` | Aviso de cortes de luz e internet, vía healthchecks.io |
+| `TimeSync.*` | Pide la hora al termómetro; NTP de respaldo |
 | `Ota.*` | Actualización de firmware por WiFi |
 | `WebUi.*` + `Page.h` + `Icon.h` | Servidor, página y icono |
 
@@ -458,10 +527,8 @@ Dos llamadas cruzan entre módulos y merecen nombre propio:
 | tecla | cada vuelta (un `digitalRead` cuesta µs) |
 | sensor | 50 ms |
 | máquina de eventos | 200 ms |
-| lectura del RTC | 500 ms (el bus es bit-banging) |
-| NTP | 6 h |
-| última señal de vida (RAM del RTC) | 30 s |
-| latido a healthchecks | 5 min (1 min tras una falla) |
+| medición de temperatura | 1 min (5 s tras una falla) |
+| pedido de hora | 1 h |
 
 ---
 
@@ -480,8 +547,8 @@ en algunos estados y no sale sola.
 
 Si el router de Starlink vuelve a la configuración de fábrica (pasó una vez, con
 la tensión fluctuando), la red propia desaparece y en su lugar queda una red
-**abierta** llamada `STARLINK`. Sin respaldo, el latido se cortaría igual que en
-un corte de luz.
+**abierta** llamada `STARLINK`. Sin respaldo, la placa se quedaría sin NTP, que en
+esa red es la única fuente de hora: el termómetro no la sirve ahí.
 
 Cada vez que falla un intento con la red propia, antes de esperar se prueba
 `STARLINK`, pero **solo la del router propio**: la conexión se fija a su BSSID
@@ -492,8 +559,7 @@ cambia el router); el log muestra `router registrado para el respaldo`.
 
 En la red de fábrica la placa **solo sale hacia internet**: se apagan la web, la
 OTA, mDNS y NetBIOS, porque la red no tiene cifrado y cualquiera en el alcance
-podría usar la web, que no tiene contraseña. El LED parpadea rápido, y el
-latido va a `/fail` (ver [Monitor de cortes](#monitor-de-cortes)).
+podría usar la web, que no tiene contraseña. El LED parpadea rápido.
 
 No hace falta volver "en segundo plano": el router levanta una red o la otra.
 Al reconfigurarlo, `STARLINK` desaparece y el ciclo vuelve a empezar por la
@@ -565,11 +631,11 @@ cliente que consulta cada 2 s va sobrado.
 |---|---|
 | `GET /` | La página, desde PROGMEM |
 | `GET /s` | Estado, ~250 bytes de JSON |
+| `GET /clima` | Todo lo del sensor de temperatura, para el termómetro |
 | `GET /l` | Últimas líneas del log |
 | `GET /i.png`, `/m.webmanifest` | Icono y manifiesto de app |
 | `POST /t` | Alternar |
 | `POST /c?...` | Guardar configuración |
-| `POST /h?...` | Poner el reloj en hora |
 
 Todo se arma con `snprintf` sobre buffers `static`. **Nunca con `String`**: la
 fragmentación del heap es la causa número uno de reinicios misteriosos en
@@ -588,105 +654,50 @@ saturan la ESP—, y pausa del sondeo con la pestaña oculta.
 
 El bloque de **diagnóstico** existe porque en la instalación no hay monitor
 serie: motivo del último reinicio, uptime, memoria libre, RSSI, aporte de la
-lámpara, la deriva del RTC contra NTP y el log en RAM.
+lámpara, de dónde salió la hora, el estado del sensor y el log en RAM.
 
-### Poner el reloj en hora
+### Datos del exterior: `GET /clima`
 
-Se mandan los campos **ya en hora local**, no el epoch. `getTime()` devuelve
-UTC, y convertirlo en el micro es arriesgar un error de tres horas.
+```json
+{"r":1,"t":184,"h":612,"dp":108,"p":10132,"age":12,"sen":"ok","sf":0}
+```
+
+| Campo | Qué es |
+|---|---|
+| `r` | 1 si hay una lectura de menos de 3 min |
+| `t`, `dp` | temperatura y punto de rocío, en décimas de °C |
+| `h` | humedad relativa, en décimas de % |
+| `p` | presión a la altura del lugar, en décimas de hPa |
+| `age` | segundos desde la última lectura buena |
+| `sen` | `ok`, `midiendo`, `fallando` o `buscando sensor` |
+| `sf` | mediciones fallidas desde el arranque |
+
+Sin lectura reciente, los cuatro valores van en `null`. Son los mismos nombres y
+unidades que usa el termómetro en su `/s`, y también salen ya corregidos (ver
+[Ajustes](#ajustes)).
+
+El termómetro puede llegar por `http://luces.local/clima` o, sin depender de
+mDNS, a la IP desde la que esta placa le pide la hora. En la red de fábrica del
+router el endpoint no atiende.
 
 ---
 
 ## La hora
 
-Un DS1302 sano deriva **segundos por día**. El de este proyecto atrasa cerca de
-**un minuto por hora** — un error del 2%, unas 1400 veces lo esperable, que
-apunta a cristal equivocado o módulo clon. Ningún ajuste de software lo arregla.
+La placa no tiene reloj propio. La hora la da **Termometro-LasLomitas**, que tiene
+un DS3231 con pila, por UDP (el protocolo está en su README, *Servicio de hora*).
 
-Como el WiFi ya está, NTP lo resuelve de raíz:
+| Fuente | Cuándo |
+|---|---|
+| **Termómetro** | al conectar y después cada hora. La primera vez por broadcast; después directo a la IP que contestó, y si deja de contestar vuelve al broadcast |
+| **NTP directo** | respaldo: si el termómetro no contesta en 1 min (o falta al pedido de cada hora), y en la red de fábrica del router. Se apaga cuando el termómetro vuelve |
 
-- **NTP** sincroniza al conectar y cada 6 h, y escribe al RTC solo si la
-  diferencia llega a **60 s**. Los eventos tienen resolución de un minuto, así
-  que un error menor no cambia ninguna decisión.
-- **El RTC** cubre los cortes de luz y las caídas de WiFi. Es la fuente que lee
-  el controlador **siempre**, así la lógica no necesita saber de dónde vino la
-  hora ni si hay red.
-- **El botón del navegador** queda como respaldo manual.
+Se trabaja en **UTC** y las −3 h se aplican aritméticamente al leer. Argentina es
+UTC−3 fijo, sin horario de verano.
 
-Se pide **UTC** y el desplazamiento de −3 h se aplica aritméticamente, con un
-`daysFromCivil` propio para comparar instantes. El signo del huso en
-`configTime()` de la ESP8266 es una fuente clásica de errores de tres horas;
-así es imposible de confundir. Argentina es UTC−3 fijo, sin horario de verano.
-
-**El guard que no puede faltar:** mientras NTP no sincronizó, `time(nullptr)`
-devuelve un valor cercano a 0, o sea 1970. Escribir eso al RTC destruiría la
-hora buena que ya tenía. No es un riesgo teórico: pasa en **cada arranque**
-durante los primeros segundos, así que sin el guard falla siempre.
-
-**Y el guard simétrico, el de frescura:** una vez que SNTP puso la hora, el
-reloj de sistema de la ESP sigue corriendo solo aunque no vuelva a hablar con
-ningún servidor, así que `time(nullptr)` queda plausible para siempre. Con el
-router prendido y sin internet — un Starlink caído es exactamente eso — la placa
-terminaría “corrigiendo” el DS1302, que tiene cristal, contra su propio oscilador
-interno, y peor cuanto más durara el corte. Por eso `settimeofday_cb()` anota
-cuándo sincronizó SNTP **de verdad**, y una hora de más de **3 h** no pisa el
-RTC. La lwip del core reintenta cada hora, así que 3 h son tres intentos
-fallidos. Saltear una corrección no cuesta nada: el RTC sigue llevando la hora y
-se corrige en el próximo chequeo con internet.
-
-**Para medir la deriva del cristal:** cada chequeo loguea la diferencia con
-signo — `NTP: el RTC atrasa 3 s` —, no sólo el primero, y la web la muestra en
-*RTC contra NTP*. Cuatro puntos separados 6 h dan la pendiente en segundos por
-día. Un valor suelto no dice nada: el DS1302 tiene resolución de 1 s, y sobre 4 h
-esa cuantización sola vale ±69 ppm — más que la deriva que se quiere medir.
-
----
-
-## Monitor de cortes
-
-Durante un corte de luz la placa también está apagada, así que no puede avisar
-nada mientras dura. Lo que hace es **medirlo después**:
-
-- Cada 30 s anota la hora en la **RAM con pila del DS1302** (31 bytes que
-  sobreviven al corte y, a diferencia de la EEPROM, no se gastan). Es la
-  "última señal de vida".
-- Al arrancar mira el **motivo del reinicio**. Con *Power On* (o reset externo,
-  que algunas placas informan en el arranque en frío) fue un corte: empezó en la
-  última señal de vida y terminó al arrancar. La hora del arranque se corrige
-  con NTP en cuanto sincroniza, porque el RTC atrasa y durante un corte nadie lo
-  corrige.
-
-Hacia afuera usa dos checks de [healthchecks.io](https://healthchecks.io)
-(plan gratuito), con las URLs en `Secrets.h`:
-
-| Check | Qué recibe | Para qué |
-|---|---|---|
-| **latido** | un ping cada 5 min (período 5, margen 10 en healthchecks) | healthchecks manda un mail cuando deja de llegar y cuando vuelve |
-| **eventos** | un informe por evento, con el sufijo `/log` | historial: `corte de luz: 05/12 21:14 -> 05/12 21:52 (38 min)`, `sin internet: ...`, reinicios por falla o por subir firmware |
-
-El mail del latido no distingue un corte de luz de Starlink caído; el informe de
-eventos sí, y con la duración medida por la placa, no la que ve el servidor (que
-suma los minutos que tarda Starlink en reconectar). Los informes de cortes
-pendientes también se guardan en la RAM del RTC: si se vuelve a cortar antes de
-que vuelva internet, el primero no se pierde.
-
-**Router en fábrica:** conectada a la red `STARLINK` (ver
-[Red](#respaldo-la-red-de-fábrica-del-router)), el latido va a `/fail` con el
-texto `router en fabrica, ...`: healthchecks marca el check caído y manda el mail
-en el momento, distinguible de un corte de luz por ese texto. Al volver a la red
-propia, el primer latido normal lo da por recuperado. Además queda en eventos
-`router en configuracion de fabrica (red STARLINK) desde ...`. En esa red el
-latido no lleva el estado de la luz ni del modo ausente: va sin cifrar.
-
-Una caída de internet con la placa encendida se informa recién con dos fallas
-seguidas (Starlink tiene microcortes), desde el último contacto bueno hasta la
-vuelta: el comienzo real cae en algún momento de los 5 min siguientes.
-
-Va por **HTTP plano**, a propósito: la conexión segura necesita unos 20 kB
-libres durante el saludo, y la placa se reinicia sola debajo de 8 kB. Lo único
-que se arriesga es que alguien que intercepte el tráfico mande pings falsos.
-Cada envío puede frenar el loop unos segundos con internet caído; la lógica por
-eventos lo tolera.
+Un cambio de **60 s** o más, y la primera puesta en hora, resincronizan los
+eventos del controlador. Menos que eso no: los eventos tienen resolución de un
+minuto.
 
 ---
 
@@ -706,9 +717,17 @@ todo un sector en cada commit.
 | Máximo encendido | 12 h |
 | Modo ausente | apagado |
 | `rawNoche` / `rawDia` | 15 / 1023 *(provisorio)* |
+| Corrección de temperatura | 0 (±5,0 °C) |
+| Corrección de humedad | 0 (±20 %) |
 
-Al cambiar el formato (la versión 2 agregó el modo ausente) se **migra** el
-bloque anterior en lugar de cargar los valores por defecto: si no, se perdería
+**Corrección del sensor de temperatura.** Sirve para igualarlo con un termómetro
+de confianza, puestos uno al lado del otro un buen rato. La humedad no se corrige
+sumando un número: el mismo aire medido 1 °C más caliente da unos 6 puntos menos,
+así que se recalcula a la temperatura corregida. La corrección de humedad es solo
+para lo que quede de diferencia. Cambiarla no afecta a las luces.
+
+Al cambiar el formato (la versión 2 agregó el modo ausente; la 3, la corrección
+del sensor) se **migra** el bloque anterior en lugar de cargar los valores por defecto: si no, se perdería
 la calibración del LDR, que es lo único que no se reconstruye sin esperar al
 mediodía.
 
@@ -720,18 +739,16 @@ largo cero dejarían al controlador tomando decisiones absurdas para siempre.
 
 ## Compilar y subir
 
-Requiere el core **ESP8266 3.1.2** y la librería
-[Alash_DS1302](https://github.com/Alash-electronics/Alash_DS1302).
+Requiere el core **ESP8266 3.1.2**, sin librerías externas.
 
-1. Copiar `Secrets.h.template` a `Secrets.h` y completar SSID, contraseña y
-   las URLs de healthchecks.
+1. Copiar `Secrets.h.template` a `Secrets.h` y completar SSID y contraseña.
 2. Placa: **NodeMCU 1.0 (ESP-12E Module)**.
 3. **CPU Frequency: 160 MHz.** Duplica el rendimiento del parsing HTTP y es
    gratis.
 4. **Flash Size: 4MB (FS:none, OTA:~1019KB).** El proyecto no usa LittleFS — la
    página y el icono viven en PROGMEM —, así que reservar filesystem sólo recorta
    el espacio libre que la OTA necesita para escribir la imagen nueva mientras
-   corre la vieja. El binario anda por los 372 KB: con `FS:none` el tope de OTA
+   corre la vieja. El binario anda por los 400 KB: con `FS:none` el tope de OTA
    es ~1019 KB, con `FS:3MB` sería ~512 KB. Los ajustes guardados no dependen de
    esto: el sector de EEPROM está en `0x405fb000` en los tres layouts.
 5. Subir por USB la primera vez; después por red. Por USB, **Erase Flash: Only
@@ -752,6 +769,9 @@ python tools-icon.py     # reescribe Icon.h
 
 ## Pendiente
 
+- **Termómetro:** consultar `GET /clima`. Todavía no lo hace.
+- **Calibrar el sensor de temperatura** ya montado, contra un termómetro de
+  confianza.
 - **Calibrar el LDR** en su posición definitiva: `rawDia` al mediodía con cielo
   despejado, `rawNoche` de noche con la lámpara apagada, y el crudo en el
   crepúsculo para elegir el umbral.

@@ -66,22 +66,35 @@
 #define LDR_RAW_NIGHT_DEFAULT 15       // provisorio, recalibrar (README.md, calibracion)
 #define LDR_RAW_DAY_DEFAULT   1023
 
-// ---- RTC DS1302: D5 / D6 / D7 -------------------------------------------
-// Alimentar con 3V3, NO con 5V: D5/D6/D7 no toleran 5 V y las lecturas del
-// bus salen corruptas.
+// ---- BME680 (MCU-680) por I2C: D5 / D6 -----------------------------------
+// NO es el cableado del termometro, que usa D1/D2: aca D1 es el rele y D2 la
+// tecla. Con SCL en D1, cada medicion conmutaria las luces.
 //
-//    DS1302          NodeMCU
+// Solo 3V3, y del NodeMCU: el modulo tiene el regulador puenteado, y el riel
+// del AMS1117 es del rele. SDA y SCL llevan 4,7k a 3V3 (README.md).
+//
+//    MCU-680         NodeMCU
+//    VCC y CS        3V3
 //    GND             GND
-//    VCC2            3V3
-//    SCLK (CLK)      D5   (GPIO14)
-//    I/O  (DAT)      D6   (GPIO12)
-//    CE   (RST)      D7   (GPIO13)
-#define PIN_RTC_CLK           D5
-#define PIN_RTC_IO            D6
-#define PIN_RTC_CE            D7
-#define CLOCK_PERIOD_MS       500      // el bus es bit-banging, es lento
-#define CLOCK_INIT_TRIES      3        // acotado: nunca bloquear el arranque
-#define CLOCK_RETRY_MS        10000    // reintento en caliente si no responde
+//    SCL             D5   (GPIO14)
+//    SDA             D6   (GPIO12)
+#define PIN_I2C_SCL           D5
+#define PIN_I2C_SDA           D6
+#define I2C_CLOCK_HZ          100000   // hay un tramo de cable hasta el sensor
+
+#define BME_PERIOD_MS         60000UL  // una medicion por minuto
+#define BME_RETRY_MS          5000UL   // tras una medicion fallida
+#define BME_SEARCH_MS         10000UL  // si no se lo encuentra en el bus
+#define BME_MIN_WAIT_MS       12       // T+P+H x1 tarda unos 9 ms
+#define BME_TIMEOUT_MS        300
+#define BME_MAX_FAILS         3        // seguidas: se vuelve a inicializar
+#define BME_STALE_MS          (3UL * BME_PERIOD_MS)   // lectura vieja: no se muestra
+
+// Rango creible de una lectura. Fuera de esto es basura del bus, no clima.
+#define BME_TEMP_MIN          (-40.0f)
+#define BME_TEMP_MAX          85.0f
+#define BME_PRES_MIN          300.0f   // hPa
+#define BME_PRES_MAX          1100.0f
 
 // ---- Red -----------------------------------------------------------------
 #define NET_HOSTNAME          "luces"  // aparece en el router y como luces.local
@@ -113,6 +126,8 @@
 #define SET_WINDOW_END_DEFAULT    (4 * 60)       // 04:00
 #define SET_MAX_ON_DEFAULT        (12 * 60)      // 12 h; 0 = desactivado
 #define SET_ABSENT_DEFAULT        0              // modo ausente apagado
+#define SET_TEMP_OFFSET_MAX       50             // decimas de grado: +-5,0 C
+#define SET_HUM_OFFSET_MAX        20             // puntos de humedad: +-20 %
 
 // ---- Simulador de presencia (modo ausente) -------------------------------
 // Despues de la hora de dormir, unos pocos encendidos cortos a horas al azar,
@@ -128,9 +143,9 @@
 // Corrimiento al azar de la hora de dormir, en mas o en menos: apagar todas
 // las noches a la misma hora exacta tambien es un patron.
 #define SIM_BEDTIME_JITTER_MIN    20
-// Tope de cada encendido medido con millis(), independiente del reloj: si el
-// RTC deja de responder en medio de un encendido, su apagado (un evento de
-// reloj) no llegaria nunca.
+// Tope de cada encendido medido con millis(), independiente del reloj: si
+// la hora salta en medio de un encendido, el cruce que lo apaga podria no
+// ocurrir nunca.
 #define SIM_ON_HARD_MAX_MINUTES   (SIM_ON_MAX_MINUTES + 5)
 
 // ---- Controlador ---------------------------------------------------------
@@ -138,7 +153,11 @@
 #define CTRL_CONFIRM_MS           30000 // el nivel tiene que sostenerse 30 s
 #define CTRL_BOOT_CONFIRM_MS      3000  // ...salvo al arrancar (README.md)
 #define CTRL_BOOT_GRACE_MS        20000 // cuanto dura esa ventana de arranque
-#define CTRL_DEGRADED_MAX_ON_MIN  360   // sin RTC, apagar a las 6 h (README.md, modo degradado)
+#define CTRL_DEGRADED_MAX_ON_MIN  360   // sin hora, apagar a las 6 h (README.md, modo degradado)
+// Tras un corte de luz la placa arranca sin hora y el router tarda minutos en
+// volver. Hasta aca se la espera sin encender: a las 3 de la mañana tambien
+// esta oscuro. Pasado este tiempo se trabaja sin reloj.
+#define CTRL_CLOCK_WAIT_MS        600000UL     // 10 min
 
 // Evento "aclaro": una tormenta que se disipa tiene que apagar las luces.
 // La confirmacion es varias veces mas larga que la del atardecer, para que un
@@ -161,49 +180,25 @@
 #define CTRL_BOOST_SETTLE_MS      3000
 #define CTRL_BOOST_MARGIN         3     // puntos de margen sobre lo medido
 
-// ---- NTP -----------------------------------------------------------------
-// Argentina es UTC-3 fijo, sin horario de verano.
+// ---- Hora ----------------------------------------------------------------
+// La da el termometro por UDP (protocolo en su TimeServer.h). Argentina es
+// UTC-3 fijo, sin horario de verano.
 #define TZ_OFFSET_SECONDS         (-3L * 3600L)
+#define TIME_EPOCH_PLAUSIBLE      1600000000UL // debajo, el reloj no esta en hora
+#define TIME_UDP_PORT             5123         // el del termometro
+#define TIME_UDP_LOCAL_PORT       5124
+#define TIME_PERIOD_MS            3600000UL    // volver a preguntar cada 1 h
+#define TIME_REPLY_TIMEOUT_MS     1500UL       // sin respuesta: otro intento
+#define TIME_DIRECT_TRIES         3            // a la IP conocida, antes del broadcast
+#define TIME_TRIES                8            // intentos por tanda
+#define TIME_RETRY_MS             60000UL      // entre tandas sin respuesta
+// Un salto mayor a esto obliga a resincronizar los eventos del controlador,
+// que tienen resolucion de un minuto.
+#define TIME_JUMP_SECONDS         60
+// NTP directo, solo de respaldo: si el termometro no contesta por este rato.
+#define TIME_NTP_AFTER_MS         60000UL
 #define NTP_SERVER_1              "pool.ntp.org"
 #define NTP_SERVER_2              "time.google.com"
-#define NTP_PERIOD_MS             21600000UL   // 6 h
-#define NTP_FIRST_CHECK_MS        8000UL       // primer intento tras conectar
-// Diferencia a partir de la cual se corrige el RTC. No escribirlo al ras: los
-// eventos del controlador tienen resolucion de un minuto, asi que un error de
-// menos de un minuto no cambia ninguna decision.
-#define NTP_MIN_DIFF_SECONDS      60
-// Debajo de esto, time(nullptr) todavia no sincronizo (es 2020-09-13).
-#define NTP_EPOCH_PLAUSIBLE       1600000000UL
-/*
-  Cuanto vale una sincronizacion antes de darla por vencida.
-
-  Que el epoch sea plausible no alcanza: una vez que SNTP puso la hora, el
-  reloj de sistema de la ESP sigue corriendo solo aunque no vuelva a hablar con
-  ningun servidor, asi que time(nullptr) queda plausible para siempre. Con el
-  router prendido y sin internet -- un Starlink caido -- eso alcanzaria para
-  que la placa "corrija" el DS1302, que tiene cristal, contra su propio
-  oscilador interno.
-
-  La lwip del core reintenta SNTP cada hora, asi que 3 h son tres intentos
-  fallidos: margen de sobra para no descartar una sincronizacion buena por unos
-  paquetes perdidos, y corto frente a las 6 h que hay entre chequeos.
-*/
-#define NTP_FRESH_MS              10800000UL   // 3 h
-
-// ---- Monitor de cortes (healthchecks.io) --------------------------------
-// Las URLs viven en Secrets.h. El periodo del latido tiene que coincidir con
-// el configurado en healthchecks (5 min, con 10 de margen).
-#define MON_PING_PERIOD_MS    300000UL   // 5 min
-#define MON_RETRY_MS          60000UL    // tras una falla, reintentar cada 1 min
-#define MON_QUEUE_GAP_MS      2000UL     // entre informes pendientes seguidos
-#define MON_FIRST_PING_MS     15000UL    // primer intento tras conectar
-#define MON_ALIVE_PERIOD_MS   30000UL    // "ultima señal de vida" en el RTC
-#define MON_CONNECT_TIMEOUT_MS 4000      // maximo por envio, con internet caido
-#define MON_DNS_TIMEOUT_MS    3000
-#define MON_DNS_TTL_MS        3600000UL  // volver a resolver el nombre cada 1 h
-// Una caida de internet se informa recien con dos fallas seguidas: Starlink
-// tiene microcortes de segundos, y un ping que justo cae en uno no es noticia.
-#define MON_OFFLINE_MIN_FAILS 2
 
 // ---- OTA -----------------------------------------------------------------
 // 8266 es el que espera el IDE de Arduino. La contrasena vive en Secrets.h.

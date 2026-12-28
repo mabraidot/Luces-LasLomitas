@@ -1,210 +1,244 @@
 /*
-  TimeSync.cpp - Implementacion de la sincronizacion por NTP.
+  TimeSync.cpp - Implementacion de la puesta en hora.
 */
 
 #include "TimeSync.h"
 #include "Config.h"
-#include "Clock.h"
 #include "LightController.h"
 #include "Net.h"
 #include "Log.h"
 
+#include <WiFiUdp.h>
 #include <time.h>
+#include <sys/time.h>
 #include <coredecls.h>          // settimeofday_cb
+#include <sntp.h>
 
-static uint32_t lastCheckAt = 0;
-static uint32_t lastSyncAt  = 0;
-static bool     everSynced  = false;
+// ---- Ultima puesta en hora -----------------------------------------------
+
+static bool     synced     = false;
+static char     source[24] = "sin hora";
+static uint32_t refUtc     = 0;       // hora puesta, y cuando
+static uint64_t refMicros  = 0;
+
+// ---- Cliente del termometro ----------------------------------------------
+
+static WiFiUDP   udp;
+static bool      listening  = false;
+static IPAddress server;
+static bool      haveServer = false;
+static bool      waiting    = false;
+static uint32_t  askedAt    = 0;
+static uint32_t  nextAskAt  = 0;
+static uint8_t   tries      = 0;
+static char      askId[9]   = "";
+
+// ---- NTP de respaldo -----------------------------------------------------
+
+static bool     ntpOn        = false;
+static bool     ntpFired     = false;
+static bool     wasConnected = false;
+static uint32_t aloneSince   = 0;     // desde cuando no contesta el termometro
 
 /*
-  Marca de la ultima vez que SNTP puso la hora DE VERDAD.
-
-  No hace falta volatile ni proteger el acceso: el core no llama al callback
-  desde una interrupcion, lo agenda con schedule_recurrent_function_us() y
-  corre en el mismo contexto que loop().
+  Registra una puesta en hora ya hecha y avisa al controlador si el reloj
+  salto. La hora anterior se reconstruye con micros64(), que settimeofday() no
+  toca: asi sirve tambien para SNTP, que cambia el reloj por su cuenta.
 */
-static uint32_t lastSntpAt  = 0;
-static bool     sntpEver    = false;
+static void noteSync(const char *from) {
+  uint64_t nowMicros = micros64();
+  uint32_t utc       = (uint32_t)time(nullptr);
 
-// Ultima diferencia medida entre NTP y el RTC, con signo: positivo = el RTC
-// atrasa. Sirve para medir la deriva del cristal sin tener que reiniciar.
-static int32_t  lastDiff    = 0;
-static bool     hasDiff     = false;
+  int64_t diff = 0;
+  if (synced) {
+    diff = (int64_t)utc
+           - ((int64_t)refUtc + (int64_t)((nowMicros - refMicros) / 1000000ULL));
+  }
+  bool jump = !synced || diff >= TIME_JUMP_SECONDS || diff <= -TIME_JUMP_SECONDS;
+
+  if (jump || strcmp(source, from) != 0) {
+    logPrintf("Hora: puesta por %s (%+ld s)", from, (long)diff);
+  }
+
+  synced    = true;
+  refUtc    = utc;
+  refMicros = nowMicros;
+  snprintf(source, sizeof(source), "%s", from);
+
+  if (jump) {
+    lightControllerClockChanged();
+  }
+}
+
+static void setSystem(uint32_t utc, uint32_t ms) {
+  struct timeval tv;
+  tv.tv_sec  = (time_t)(utc + ms / 1000UL);
+  tv.tv_usec = (suseconds_t)((ms % 1000UL) * 1000UL);
+  settimeofday(&tv, nullptr);
+}
+
+static void ntpStop() {
+  if (ntpOn) {
+    sntp_stop();
+    ntpOn    = false;
+    ntpFired = false;
+  }
+}
+
+// ---- Termometro ----------------------------------------------------------
+
+static void ask(uint32_t now) {
+  // Un id distinto por pedido: una respuesta atrasada no se toma por la nueva,
+  // con la demora mal calculada.
+  snprintf(askId, sizeof(askId), "%08lx", (unsigned long)ESP.random());
+
+  bool direct = haveServer && tries < TIME_DIRECT_TRIES;
+  char req[24];
+  int  len = snprintf(req, sizeof(req), "LLHORA? %s", askId);
+
+  if (udp.beginPacket(direct ? server : IPAddress(255, 255, 255, 255), TIME_UDP_PORT)) {
+    udp.write((const uint8_t *)req, (size_t)len);
+    udp.endPacket();
+  }
+  waiting = true;
+  askedAt = now;
+}
+
+static void readReplies() {
+  while (udp.parsePacket() > 0) {
+    char resp[64];
+    int  n = udp.read(resp, sizeof(resp) - 1);
+    if (n <= 0) {
+      continue;
+    }
+    resp[n] = '\0';
+
+    char id[17], src[8];
+    unsigned long utc;
+    unsigned ms;
+    if (!waiting
+        || sscanf(resp, "LLHORA %16s %lu %u %7s", id, &utc, &ms, src) != 4
+        || strcmp(id, askId) != 0) {
+      continue;
+    }
+    if (utc < TIME_EPOCH_PLAUSIBLE || ms > 999 || strcmp(src, "none") == 0) {
+      continue;   // contesta, pero no tiene hora: cuenta como sin respuesta
+    }
+
+    uint32_t now = millis();
+    // La respuesta tardo en llegar: se suma la mitad de la ida y vuelta.
+    setSystem((uint32_t)utc, ms + (now - askedAt) / 2);
+    ntpStop();
+
+    char from[24];
+    snprintf(from, sizeof(from), "termometro (%s)", src);
+    noteSync(from);
+
+    if (!haveServer || server != udp.remoteIP()) {
+      server = udp.remoteIP();
+      logPrintf("Hora: el termometro es %u.%u.%u.%u",
+                server[0], server[1], server[2], server[3]);
+    }
+    haveServer = true;
+    waiting    = false;
+    tries      = 0;
+    aloneSince = now;
+    nextAskAt  = now + TIME_PERIOD_MS;
+  }
+}
+
+static void clientLoop(uint32_t now) {
+  /*
+    El socket se rehace en cada reconexion, porque despues de un corte de WiFi
+    no siempre vuelve a recibir. En la red de fabrica no se pregunta: es
+    abierta, y cualquiera podria contestar.
+  */
+  bool allowed = netIsConnected() && !netIsFallback();
+  if (allowed != listening) {
+    waiting = false;
+    tries   = 0;
+    if (allowed) {
+      listening = udp.begin(TIME_UDP_LOCAL_PORT);
+      nextAskAt = now;
+    } else {
+      udp.stop();
+      listening = false;
+    }
+  }
+  if (!listening) {
+    return;
+  }
+
+  readReplies();
+
+  if (waiting) {
+    if (now - askedAt < TIME_REPLY_TIMEOUT_MS) {
+      return;
+    }
+    waiting   = false;
+    nextAskAt = now;
+    if (++tries >= TIME_TRIES) {
+      tries     = 0;
+      nextAskAt = now + TIME_RETRY_MS;
+    }
+  }
+
+  if ((int32_t)(now - nextAskAt) >= 0) {
+    ask(now);
+  }
+}
+
+// ---- NTP -----------------------------------------------------------------
+
+static void ntpLoop(uint32_t now) {
+  bool connected = netIsConnected();
+  if (connected && !wasConnected) {
+    aloneSince = now;
+  }
+  wasConnected = connected;
+
+  if (ntpFired) {
+    ntpFired = false;
+    noteSync("NTP directo");
+  }
+
+  if (ntpOn || !connected) {
+    return;
+  }
+
+  // Ya en hora se le pregunta una vez por hora: ese silencio es normal.
+  uint32_t limit = synced ? TIME_PERIOD_MS + TIME_NTP_AFTER_MS : TIME_NTP_AFTER_MS;
+  if (netIsFallback() || now - aloneSince >= limit) {
+    logPrintf("Hora: sin termometro, uso NTP de respaldo");
+    configTime(0, 0, NTP_SERVER_1, NTP_SERVER_2);   // UTC
+    ntpOn = true;
+  }
+}
+
+// ---- API -----------------------------------------------------------------
 
 void timeSyncInit() {
-  lastSntpAt = 0;
-  sntpEver   = false;
-
-  /*
-    El callback va ANTES de configTime() para no perderse la primera
-    sincronizacion, que llega a los pocos segundos de conectar.
-
-    El argumento distingue el origen: es true solo cuando la hora la puso el
-    cliente SNTP. Un settimeofday() nuestro llega con false y no cuenta como
-    sincronizacion, que es exactamente lo que queremos.
-  */
+  // El argumento es true solo cuando la hora la puso SNTP.
   settimeofday_cb([](bool fromSntp) {
     if (fromSntp) {
-      lastSntpAt = millis();
-      sntpEver   = true;
+      ntpFired = true;
     }
   });
-
-  /*
-    Se pide UTC (desplazamiento 0) y despues se corre a mano. Argentina es
-    UTC-3 fijo, sin horario de verano, asi que un desplazamiento constante es
-    exacto y no hace falta ninguna base de datos de husos.
-  */
-  configTime(0, 0, NTP_SERVER_1, NTP_SERVER_2);
-
-  lastCheckAt = millis();
-  lastSyncAt  = 0;
-  everSynced  = false;
 }
 
 void timeSyncLoop() {
   uint32_t now = millis();
-  uint32_t period = everSynced ? NTP_PERIOD_MS : NTP_FIRST_CHECK_MS;
-
-  if (now - lastCheckAt < period) {
-    return;
-  }
-  lastCheckAt = now;
-
-  if (!netIsConnected()) {
-    return;
-  }
-
-  /*
-    El guard que no puede faltar.
-
-    Mientras NTP no sincronizo, time(nullptr) devuelve un valor cercano a 0, o
-    sea 1970. Si eso se escribe al RTC sin verificar, se DESTRUYE la hora buena
-    que el RTC ya tenia y el dispositivo pasa a creer que esta en 1970: la
-    ventana segura y la hora limite dejan de tener sentido.
-
-    Y no es un riesgo teorico: se da en cada arranque, durante los primeros
-    segundos, asi que sin el guard falla siempre.
-  */
-  time_t utc = time(nullptr);
-  if ((uint32_t)utc < NTP_EPOCH_PLAUSIBLE) {
-    return;
-  }
-
-  /*
-    El segundo guard: frescura.
-
-    El de arriba descarta el 1970 del arranque, pero no el caso contrario, que
-    es el que se da con el router prendido y sin internet: la hora se puso hace
-    dias y desde entonces corre libre sobre el oscilador de la ESP. Sin esto el
-    codigo la tomaria por buena y le escribiria al RTC la deriva acumulada,
-    degradando la unica fuente de hora que sobrevive los cortes de luz.
-
-    Que se salte una correccion no cuesta nada: el RTC sigue llevando la hora y
-    en el proximo chequeo, ya con internet, se corrige.
-  */
-  if (!sntpEver || (now - lastSntpAt) > NTP_FRESH_MS) {
-    // Solo con el periodo de 6 h. Antes de la primera sincronizacion se vuelve
-    // por aca cada 8 s y el log seria una catarata. everSynced implica
-    // sntpEver, asi que si se loguea, lastSntpAt es un valor real.
-    if (everSynced) {
-      logPrintf("NTP: sin sincronizar hace %lu min, no toco el RTC",
-                (unsigned long)((now - lastSntpAt) / 60000UL));
-    }
-    return;
-  }
-
-  // gmtime_r sobre el epoch ya corrido devuelve directamente la hora local.
-  time_t shifted = utc + TZ_OFFSET_SECONDS;
-  struct tm lt;
-  gmtime_r(&shifted, &lt);
-
-  int64_t ntpEpoch = (int64_t)shifted;
-
-  // Si el RTC ya esta en hora, no gastar una escritura.
-  ClockDateTime dt;
-  if (clockIsOk() && clockGet(dt)) {
-    int64_t rtcEpoch = clockLocalEpoch(dt);
-    int64_t diff  = ntpEpoch - rtcEpoch;
-    int64_t adiff = (diff < 0) ? -diff : diff;
-
-    /*
-      Se guarda acotado. Un RTC en 1970, o en un año absurdo despues de una
-      lectura sucia, da una diferencia que no entra en 32 bits; de un numero
-      asi lo unico que interesa es que es enorme.
-    */
-    const int64_t CAP = 2000000000LL;
-    int64_t shown = (diff > CAP) ? CAP : ((diff < -CAP) ? -CAP : diff);
-    lastDiff = (int32_t)shown;
-    hasDiff  = true;
-
-    /*
-      Se loguea en CADA chequeo, no solo en el primero.
-
-      Con el periodo de 6 h son cuatro lineas por dia, y la serie de esas
-      lineas es lo unico que permite medir la deriva del cristal del RTC: la
-      pendiente entre dos puntos separados 6 h da los segundos por dia. Un
-      valor suelto no dice nada, porque el DS1302 tiene resolucion de 1 s y esa
-      cuantizacion sola vale mas que la deriva de unas horas.
-    */
-    if (shown == 0) {
-      logPrintf("NTP: el RTC esta en hora");
-    } else {
-      logPrintf("NTP: el RTC %s %ld s",
-                (shown > 0) ? "atrasa" : "adelanta",
-                (long)((shown < 0) ? -shown : shown));
-    }
-
-    if (!everSynced) {
-      everSynced = true;
-      lastSyncAt = now;
-    }
-
-    if (adiff < NTP_MIN_DIFF_SECONDS) {
-      lastSyncAt = now;
-      return;
-    }
-    logPrintf("NTP: corrigiendo el RTC, %ld s de diferencia", (long)shown);
-  }
-
-  if (!clockSet((uint8_t)lt.tm_hour, (uint8_t)lt.tm_min, (uint8_t)lt.tm_sec,
-                (uint8_t)lt.tm_mday, (uint8_t)(lt.tm_mon + 1),
-                (uint16_t)(lt.tm_year + 1900))) {
-    logPrintf("NTP: no se pudo escribir el RTC");
-    return;
-  }
-
-  // El reloj SALTO: resincronizar la referencia de flancos del controlador,
-  // sin lo cual corregir la hora a las 22:50 dispararia "hora de dormir".
-  lightControllerClockChanged();
-
-  everSynced = true;
-  lastSyncAt = now;
-}
-
-bool timeSyncDiff(int32_t &seconds) {
-  if (!hasDiff) {
-    return false;
-  }
-  seconds = lastDiff;
-  return true;
-}
-
-bool timeSyncLocalNow(uint32_t &seconds) {
-  time_t utc = time(nullptr);
-  bool fresh = sntpEver && (millis() - lastSntpAt) <= NTP_FRESH_MS
-               && (uint32_t)utc >= NTP_EPOCH_PLAUSIBLE;
-
-  if (fresh) {
-    seconds = (uint32_t)(utc + TZ_OFFSET_SECONDS);
-    return true;
-  }
-  return clockEpoch(seconds);
+  ntpLoop(now);
+  clientLoop(now);
 }
 
 int32_t timeSyncAge() {
-  if (!everSynced) {
+  if (!synced) {
     return -1;
   }
-  return (int32_t)((millis() - lastSyncAt) / 1000UL);
+  return (int32_t)((micros64() - refMicros) / 1000000ULL);
+}
+
+const char *timeSyncSourceText() {
+  return source;
 }

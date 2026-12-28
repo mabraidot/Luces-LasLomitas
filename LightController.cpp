@@ -403,8 +403,8 @@ static void evaluateSimEvents(uint16_t prev, uint16_t minute) {
 /*
   Tope de duracion de un encendido simulado, medido con millis().
 
-  El apagado del plan es un evento de reloj: si el RTC deja de responder en
-  medio de un encendido, nunca llegaria, y la luz quedaria hasta el watchdog
+  El apagado del plan es un evento de reloj: si la hora salta en medio de
+  un encendido, podria no llegar nunca, y la luz quedaria hasta el watchdog
   -- horas. Esto no depende del reloj.
 */
 static void evaluateSimHardStop() {
@@ -489,10 +489,21 @@ static void evaluateLightEvents(bool clockOk, uint16_t minute) {
   }
 
   /*
+    Recien arrancada y todavia sin hora: esperarla antes de decidir. No hay
+    reloj con pila, asi que despues de un corte de luz la hora llega cuando
+    vuelve el router, minutos mas tarde. Sin esta espera, un corte a las 3 de
+    la mañana encenderia las luces. La cuenta de confirmacion sigue corriendo:
+    si al llegar la hora corresponde encender, enciende en el momento.
+  */
+  if (!clockOk && now - startAt < CTRL_CLOCK_WAIT_MS) {
+    return;
+  }
+
+  /*
     Sin reloj no se puede evaluar la franja, asi que se la ignora y el apagado
     queda a cargo del watchdog con un maximo reducido (README.md, modo degradado). Es
     preferible a no encender nada y dejar la casa a oscuras esperando que
-    alguien note que el RTC murio.
+    alguien note que falta la hora.
   */
   if (clockOk && !inOnStretch(minute)) {
     return;
@@ -681,7 +692,7 @@ void lightControllerManualToggle() {
 
   Los eventos de reloj se detectan por cruce, y eso deja un hueco cuando lo que
   cambia no es la hora sino la REFERENCIA: mover la hora de dormir a una ya
-  pasada, o corregir el RTC saltando por encima de ella. En los dos casos el
+  pasada, o corregir el reloj saltando por encima de ella. En los dos casos el
   cruce no ocurre nunca y las luces se quedan encendidas hasta el cierre de la
   ventana.
 

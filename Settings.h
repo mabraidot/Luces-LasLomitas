@@ -16,6 +16,8 @@
 
 #include <Arduino.h>
 
+// Los campos nuevos van siempre al final: la migracion de formatos anteriores
+// depende de que cada uno sea el comienzo del siguiente (Settings.cpp).
 struct SettingsData {
   uint8_t  threshold;     // umbral de luz, 0..100 en la escala logaritmica
   uint8_t  hysteresis;    // puntos que tiene que subir el nivel para rearmar
@@ -26,6 +28,10 @@ struct SettingsData {
   uint16_t rawNight;      // calibracion: crudo de noche, lampara apagada
   uint16_t rawDay;        // calibracion: crudo al mediodia, en su posicion
   uint8_t  absent;        // modo ausente: simular presencia (0/1)
+
+  // De aca para abajo, nada influye en las luces (ver handleConfig en WebUi).
+  int8_t   tempOffset;    // correccion de temperatura, en decimas de grado
+  int8_t   humOffset;     // correccion de humedad, en puntos de %
 
   /*
     Relleno explicito, siempre en cero. Sin el, el compilador agrega un byte

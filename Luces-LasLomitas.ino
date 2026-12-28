@@ -14,13 +14,12 @@
 #include "Button.h"
 #include "Settings.h"
 #include "LightSensor.h"
-#include "Clock.h"
+#include "Climate.h"
 #include "LightController.h"
 #include "Net.h"
 #include "TimeSync.h"
 #include "Ota.h"
 #include "WebUi.h"
-#include "Monitor.h"
 
 void setup() {
   /*
@@ -40,15 +39,14 @@ void setup() {
   // El orden importa: LightSensor y LightController leen ajustes, y el sensor
   // necesita su calibracion antes de dar el primer nivel.
   settingsLoad();
-  clockInit();            // no bloquea aunque el RTC no responda
   lightSensorInit();
   buttonInit();
   lightControllerInit();
+  climateInit();          // sin sensor espera 1 s, con el rele ya seguro
 
   netInit();              // no bloquea aunque no haya router
   otaInit();
   timeSyncInit();
-  monitorInit();          // despues de clockInit: usa la RAM del RTC
   webUiInit();
 }
 
@@ -56,12 +54,11 @@ void loop() {
   // Sin un solo delay() aca. Cada modulo se autolimita con millis().
   netLoop();
   otaLoop();              // primero: una subida en curso manda
-  timeSyncLoop();
-  monitorLoop();
   webUiLoop();
   buttonLoop();
   lightSensorLoop();
-  clockLoop();
+  climateLoop();
+  timeSyncLoop();         // pegado al controlador: ver TimeSync.h
   lightControllerLoop();
 
   // La llave es una fuente de eventos manuales, nada mas: no toca el rele.

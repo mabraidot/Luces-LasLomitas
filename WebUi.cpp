@@ -20,7 +20,7 @@
 #include "Settings.h"
 #include "LightController.h"
 #include "TimeSync.h"
-#include "Monitor.h"
+#include "Climate.h"
 
 #include <ESP8266WebServer.h>
 #include <stdarg.h>
@@ -31,20 +31,52 @@ static ESP8266WebServer server(WEB_PORT);
 // String, y no conviene llamarlo en cada pedido HTTP.
 static char resetReason[24] = "?";
 
+/*
+  Los valores del sensor viajan en decimas, como enteros, o null sin lectura:
+  el mismo formato que usa el termometro.
+*/
+struct ClimateText {
+  char t[8], h[8], dp[8], p[8];
+};
+
+static void tenths(char *out, size_t size, bool has, float value) {
+  if (has && !isnan(value)) {
+    snprintf(out, size, "%d", (int)lroundf(value * 10.0f));
+  } else {
+    snprintf(out, size, "null");
+  }
+}
+
+static void climateFormat(ClimateText &c) {
+  bool has = climateHasReading();
+  tenths(c.t,  sizeof(c.t),  has, climateTemp());
+  tenths(c.h,  sizeof(c.h),  has, climateHum());
+  tenths(c.dp, sizeof(c.dp), has, climateDewPoint());
+  tenths(c.p,  sizeof(c.p),  has, climatePressure());
+}
+
+// Todo lo del sensor, para que lo consulte el termometro (README.md, la web).
+static void sendClimate() {
+  static char body[200];
+  ClimateText c;
+  climateFormat(c);
+
+  snprintf(body, sizeof(body),
+           "{\"r\":%u,\"t\":%s,\"h\":%s,\"dp\":%s,\"p\":%s,\"age\":%lu,"
+           "\"sen\":\"%s\",\"sf\":%lu}",
+           climateHasReading() ? 1u : 0u, c.t, c.h, c.dp, c.p,
+           (unsigned long)climateAge(), climateStateText(),
+           (unsigned long)climateFailures());
+  server.sendHeader(F("Cache-Control"), F("no-store"));
+  server.send(200, F("application/json"), body);
+}
+
 static void sendStatus() {
-  static char status[800];
+  static char status[900];
   char ip[16];
 
-  /*
-    La deriva del RTC viaja como texto para poder mandar null: sin medicion no
-    hay numero que sirva de sentinela, porque una diferencia enorme es un valor
-    legitimo (un RTC parado en 1970 da mil millones).
-  */
-  char ntpDiff[16] = "null";
-  int32_t diff;
-  if (timeSyncDiff(diff)) {
-    snprintf(ntpDiff, sizeof(ntpDiff), "%ld", (long)diff);
-  }
+  ClimateText cl;
+  climateFormat(cl);
 
   IPAddress addr = netIP();
   snprintf(ip, sizeof(ip), "%u.%u.%u.%u", addr[0], addr[1], addr[2], addr[3]);
@@ -55,10 +87,10 @@ static void sendStatus() {
            "{\"on\":%u,\"l\":%u,\"r\":%u,\"rdy\":%u,\"sw\":%u,"
            "\"t\":\"%s\",\"rtc\":%u,\"arm\":%u,\"mode\":\"%s\","
            "\"why\":\"%s\",\"cd\":%d,\"cu\":%d,\"lb\":%u,\"cs\":%u,\"ntp\":%ld,"
-           "\"ntpd\":%s,"
+           "\"src\":\"%s\",\"te\":%s,\"hu\":%s,\"dp\":%s,\"pr\":%s,\"sen\":\"%s\","
            "\"th\":%u,\"hy\":%u,\"bt\":%u,\"w0\":%u,\"w1\":%u,"
            "\"mx\":%u,\"rn\":%u,\"rd\":%u,"
-           "\"ab\":%u,\"btx\":%u,\"sim\":\"%s\",\"mon\":\"%s\","
+           "\"ab\":%u,\"to\":%d,\"ho\":%d,\"btx\":%u,\"sim\":\"%s\","
            "\"ip\":\"%s\",\"db\":%ld,\"up\":%lu,\"heap\":%u,"
            "\"rst\":\"%s\"}",
            relayIsOn() ? 1u : 0u,
@@ -76,7 +108,8 @@ static void sendStatus() {
            (unsigned)lightControllerLampBoost(),
            lightControllerClearUnsafe() ? 1u : 0u,
            (long)timeSyncAge(),
-           ntpDiff,
+           timeSyncSourceText(),
+           cl.t, cl.h, cl.dp, cl.p, climateStateText(),
            (unsigned)cfg.threshold,
            (unsigned)cfg.hysteresis,
            (unsigned)cfg.bedtime,
@@ -86,9 +119,9 @@ static void sendStatus() {
            (unsigned)cfg.rawNight,
            (unsigned)cfg.rawDay,
            (unsigned)cfg.absent,
+           (int)cfg.tempOffset, (int)cfg.humOffset,
            (unsigned)lightControllerBedtimeToday(),
            lightControllerSimText(),
-           monitorStateText(),
            ip,
            (long)netRssi(),
            millis() / 1000UL,
@@ -169,6 +202,15 @@ static uint16_t argOr(const char *name, uint16_t fallback) {
   return (uint16_t)value;
 }
 
+// Lo mismo, para los ajustes que pueden ser negativos.
+static int8_t argSigned(const char *name, int8_t fallback, int limit) {
+  if (!server.hasArg(name)) {
+    return fallback;
+  }
+  long value = server.arg(name).toInt();
+  return (int8_t)constrain(value, (long)-limit, (long)limit);
+}
+
 static void handleConfig() {
   const SettingsData &cur = settings();
   SettingsData next;
@@ -182,9 +224,18 @@ static void handleConfig() {
   next.rawNight     = argOr("rn", cur.rawNight);
   next.rawDay       = argOr("rd", cur.rawDay);
   next.absent       = (uint8_t)(argOr("ab", cur.absent) ? 1 : 0);
+  next.tempOffset   = argSigned("to", cur.tempOffset, SET_TEMP_OFFSET_MAX);
+  next.humOffset    = argSigned("ho", cur.humOffset, SET_HUM_OFFSET_MAX);
   next.spare        = 0;
 
-  if (settingsSave(next)) {
+  /*
+    Corregir el sensor de temperatura no toca las luces: avisarle al
+    controlador descartaria el plan del modo ausente de esta noche. Se compara
+    antes de guardar, porque 'cur' es el ajuste vivo.
+  */
+  bool lights = memcmp(&next, &cur, offsetof(SettingsData, tempOffset)) != 0;
+
+  if (settingsSave(next) && lights) {
     // La calibracion pudo cambiar los extremos de la escala: hay que
     // recalcular los logaritmos que LightSensor tiene precalculados.
     lightSensorReloadCalibration();
@@ -194,45 +245,6 @@ static void handleConfig() {
     lightControllerSettingsChanged();
   }
 
-  sendStatus();
-}
-
-/*
-  Poner el reloj en hora desde el navegador.
-
-  Los campos llegan ya en hora LOCAL, no como epoch. new Date().getTime()
-  devuelve UTC, y convertirlo en el micro es aritmetica extra con el riesgo
-  clasico de equivocarse en el signo del desplazamiento.
-*/
-static void handleSetTime() {
-  if (!server.hasArg("h") || !server.hasArg("y")) {
-    server.send(400, F("text/plain"), F("faltan parametros"));
-    return;
-  }
-
-  uint16_t hour   = argOr("h",  0);
-  uint16_t minute = argOr("i",  0);
-  uint16_t second = argOr("s",  0);
-  uint16_t day    = argOr("d",  1);
-  uint16_t month  = argOr("mo", 1);
-  uint16_t year   = argOr("y",  2000);
-
-  if (hour > 23 || minute > 59 || second > 59
-      || day < 1 || day > 31 || month < 1 || month > 12
-      || year < 2000 || year > 2099) {
-    server.send(400, F("text/plain"), F("fecha invalida"));
-    return;
-  }
-
-  if (!clockSet((uint8_t)hour, (uint8_t)minute, (uint8_t)second,
-                (uint8_t)day, (uint8_t)month, year)) {
-    server.send(500, F("text/plain"), F("el RTC no responde"));
-    return;
-  }
-
-  // El reloj salto: resincronizar la referencia de flancos sin disparar
-  // eventos, o corregir la hora a las 22:50 apagaria al instante.
-  lightControllerClockChanged();
   sendStatus();
 }
 
@@ -279,7 +291,7 @@ static void handleLog() {
 
   char now[12] = "null";
   uint32_t epoch;
-  if (timeSyncLocalNow(epoch)) {
+  if (clockEpoch(epoch)) {
     snprintf(now, sizeof(now), "%lu", (unsigned long)epoch);
   }
 
@@ -306,12 +318,12 @@ void webUiInit() {
 
   server.on("/",              HTTP_GET,  handleRoot);
   server.on("/s",             HTTP_GET,  sendStatus);
+  server.on("/clima",         HTTP_GET,  sendClimate);
   server.on("/l",             HTTP_GET,  handleLog);
   server.on("/i.png",         HTTP_GET,  handleIcon);
   server.on("/m.webmanifest", HTTP_GET,  handleManifest);
   server.on("/t",             HTTP_POST, handleToggle);
   server.on("/c",             HTTP_POST, handleConfig);
-  server.on("/h",             HTTP_POST, handleSetTime);
   server.onNotFound(handleNotFound);
 
   /*

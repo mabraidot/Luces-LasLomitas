@@ -108,6 +108,7 @@ button.mini{padding:6px 9px;font-size:12px;margin-left:6px}
 <div class="wrap">
  <div class="card">
   <div class="row"><span class="k">Fecha y hora</span><span class="v" id="dt">--</span></div>
+  <div class="row"><span class="k">Exterior</span><span class="v" id="ext">--<span class="sub" id="ext2"></span></span></div>
   <div class="row"><span class="k">Nivel de luz</span><span class="v" id="lvl">--<span class="sub" id="raw"></span></span></div>
   <div class="row"><span class="k">Modo</span><span class="v" id="mode">--<span class="sub" id="arm"></span></span></div>
   <div class="row"><span class="k">Último cambio</span><span class="v" id="why">--</span></div>
@@ -141,18 +142,24 @@ button.mini{padding:6px 9px;font-size:12px;margin-left:6px}
   </div>
   <p class="note">El crudo de noche se toma con la lámpara apagada. El de día, al mediodía y con el sensor ya montado en su lugar definitivo.</p>
 
-  <div class="btns"><button class="pri" id="save">Guardar</button><button id="sett">Poner en hora</button></div>
+  <div class="card">
+   <div class="frow"><label for="to">Corrección de temperatura (°C)</label><input id="to" type="number" min="-5" max="5" step="0.1"></div>
+   <div class="frow"><label for="ho">Corrección de humedad (%)</label><input id="ho" type="number" min="-20" max="20" step="1"></div>
+  </div>
+  <p class="note">Para igualar el sensor con un termómetro de confianza, puestos uno al lado del otro un buen rato. La humedad se recalcula sola con la temperatura corregida: la corrección de humedad es solo para lo que quede de diferencia.</p>
+
+  <div class="btns"><button class="pri" id="save">Guardar</button></div>
   <p class="note" id="msg"></p>
  </div>
 
  <div id="dg" hidden>
   <div class="card">
    <div class="row" id="simrow" style="display:none"><span class="k">Simulación</span><span class="v" id="sim">--<span class="sub" id="btx"></span></span></div>
-   <div class="row"><span class="k">Monitor</span><span class="v" id="mon">--</span></div>
+   <div class="row"><span class="k">Sensor de temperatura</span><span class="v" id="sen">--</span></div>
    <div class="row"><span class="k">Último reinicio</span><span class="v" id="rst">--</span></div>
    <div class="row"><span class="k">Encendida hace</span><span class="v" id="up">--</span></div>
    <div class="row"><span class="k">Sincronizó hace</span><span class="v" id="ntp">--</span></div>
-   <div class="row"><span class="k">RTC contra NTP</span><span class="v" id="ntpd">--</span></div>
+   <div class="row"><span class="k">Fuente de la hora</span><span class="v" id="src">--</span></div>
    <div class="row"><span class="k">Llave</span><span class="v" id="sw">--</span></div>
    <div class="row"><span class="k">WiFi</span><span class="v" id="wifi">--</span></div>
    <div class="row"><span class="k">Aporte de la lámpara</span><span class="v" id="lb">--</span></div>
@@ -172,6 +179,8 @@ function paint(){
  $('st').textContent=on?'Encendidas':'Apagadas';
  $('st').style.color=on?'var(--am)':'';
 }
+/* Los valores del sensor llegan en decimas. */
+function dec(v){return v===null?'--':(v/10).toFixed(1).replace('.',',')}
 function pad(n){return (n<10?'0':'')+n}
 function hhmm(m){return pad(Math.floor(m/60))+':'+pad(m%60)}
 function mins(v){var p=(v||'0:0').split(':');return (+p[0])*60+(+p[1])}
@@ -191,6 +200,7 @@ function fill(d){
  $('mx').value=Math.round(d.mx/60);
  $('rn').value=d.rn; $('rd').value=d.rd;
  $('ab').checked=!!d.ab;
+ $('to').value=(d.to/10).toFixed(1); $('ho').value=d.ho;
 }
 
 function show(d){
@@ -232,15 +242,14 @@ function show(d){
   :'';
  $('hywarn').className=d.cs?'note err':'note';
  $('ntp').textContent=d.ntp<0?'nunca':dur(d.ntp);
- /* Con signo: el RTC atrasa cuando NTP va adelante. La serie de estos valores
-    cada 6 h es lo que da la deriva del cristal en segundos por dia. */
- $('ntpd').textContent=d.ntpd===null?'--'
-  :(d.ntpd?(d.ntpd>0?'atrasa ':'adelanta ')+Math.abs(d.ntpd)+' s':'en hora');
+ $('src').textContent=d.src;
+ $('sen').textContent=d.sen;
+ $('sen').className=d.sen==='ok'?'v':'v bad';
+ $('ext').firstChild.textContent=d.te===null?'sin lectura':dec(d.te)+' °C · '+dec(d.hu)+' %';
+ $('ext2').textContent=d.te===null?'':'rocío '+dec(d.dp)+' °C · '+dec(d.pr)+' hPa';
  $('sw').textContent=d.sw?'cerrada':'abierta';
  $('wifi').textContent=d.ip+' · '+d.db+' dBm';
  $('rst').textContent=d.rst;
- $('mon').textContent=d.mon;
- $('mon').className=/^ok/.test(d.mon)?'v':'v bad';
  $('up').textContent=dur(d.up);
  $('heap').textContent=d.heap+' B';
  /* Informativo: cuanto se ilumina el sensor a si mismo con la lampara. Un
@@ -310,25 +319,13 @@ $('save').addEventListener('click',function(){
   +'&bt='+mins($('bt').value)+'&w0='+mins($('w0').value)+'&w1='+mins($('w1').value)
   +'&mx='+((+$('mx').value)*60)
   +'&rn='+(+$('rn').value)+'&rd='+(+$('rd').value)
-  +'&ab='+($('ab').checked?1:0);
+  +'&ab='+($('ab').checked?1:0)
+  +'&to='+Math.round((+$('to').value)*10)+'&ho='+Math.round(+$('ho').value);
  msg('Guardando…');
  fetch('/c?'+q,{method:'POST'}).then(function(r){return r.json()}).then(function(d){
   show(d); fill(d);              /* la placa puede haber recortado algun valor */
   msg('Guardado','ok');
  }).catch(function(){msg('No se pudo guardar','err')});
-});
-
-$('sett').addEventListener('click',function(){
- var n=new Date();
- /* Se mandan los campos ya en hora LOCAL. getTime() devuelve UTC, y
-    convertirlo en el micro es arriesgar un error de tres horas. */
- var q='h='+n.getHours()+'&i='+n.getMinutes()+'&s='+n.getSeconds()
-  +'&d='+n.getDate()+'&mo='+(n.getMonth()+1)+'&y='+n.getFullYear();
- msg('Poniendo en hora…');
- fetch('/h?'+q,{method:'POST'}).then(function(r){
-  if(!r.ok)throw 0; return r.json();
- }).then(function(d){show(d);msg('Reloj puesto en hora','ok')})
-  .catch(function(){msg('El RTC no responde','err')});
 });
 
 /* Pausar el sondeo con la pestaña oculta: un celular con la pagina en segundo

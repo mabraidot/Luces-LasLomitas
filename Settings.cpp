@@ -10,7 +10,7 @@
 #include <EEPROM.h>
 
 #define SETTINGS_MAGIC    0x4C554304UL   // "LUC" + version de formato
-#define SETTINGS_VERSION  2
+#define SETTINGS_VERSION  3
 #define SETTINGS_EEPROM   64             // reservado, con lugar para crecer
 
 struct Stored {
@@ -38,28 +38,21 @@ static_assert(ROUTER_OFFSET + sizeof(RouterStored) <= SETTINGS_EEPROM,
               "el bloque del router no entra en la EEPROM reservada");
 
 /*
-  El formato anterior, solo para migrarlo. La version 2 agrego el modo
-  ausente; sin esta migracion, cambiar la version cargaria los valores por
-  defecto y se perderia la calibracion del sensor, que es lo unico que no se
-  puede reconstruir sin esperar al mediodia.
-*/
-struct SettingsDataV1 {
-  uint8_t  threshold;
-  uint8_t  hysteresis;
-  uint16_t bedtime;
-  uint16_t windowStart;
-  uint16_t windowEnd;
-  uint16_t maxOnMinutes;
-  uint16_t rawNight;
-  uint16_t rawDay;
-};
+  Largo de los datos en los formatos anteriores, para migrarlos. Sin esto,
+  cambiar la version cargaria los valores por defecto y se perderia la
+  calibracion del LDR, que es lo unico que no se puede reconstruir sin esperar
+  al mediodia.
 
-struct StoredV1 {
-  uint32_t       magic;
-  uint16_t       version;
-  uint16_t       crc;
-  SettingsDataV1 data;
-};
+  Cada formato es el comienzo del siguiente, y lo que falta vale cero: el modo
+  ausente apagado (version 2) y sin correccion del sensor (version 3). El byte
+  de relleno de la version 2, siempre en cero, es el actual 'tempOffset'.
+*/
+#define SETTINGS_V1_LEN   14
+#define SETTINGS_V2_LEN   16
+
+static_assert(offsetof(SettingsData, absent) == SETTINGS_V1_LEN, "formato 1");
+static_assert(offsetof(SettingsData, tempOffset) == SETTINGS_V2_LEN - 1, "formato 2");
+static_assert(sizeof(SettingsData) == 18, "relleno invisible en los ajustes");
 
 static SettingsData current;
 
@@ -73,6 +66,8 @@ static const SettingsData DEFAULTS = {
   LDR_RAW_NIGHT_DEFAULT,
   LDR_RAW_DAY_DEFAULT,
   SET_ABSENT_DEFAULT,
+  0,      // sin correccion de temperatura
+  0,      // ni de humedad
   0
 };
 
@@ -145,33 +140,27 @@ static void sanitize(SettingsData &s) {
   }
 
   s.absent = s.absent ? 1 : 0;
+
+  s.tempOffset = constrain(s.tempOffset, -SET_TEMP_OFFSET_MAX, SET_TEMP_OFFSET_MAX);
+  s.humOffset  = constrain(s.humOffset,  -SET_HUM_OFFSET_MAX,  SET_HUM_OFFSET_MAX);
   s.spare  = 0;
 }
 
 /*
-  Intenta leer el bloque en el formato de la version 1. Devuelve true si lo
-  habia y dejo en 'out' los mismos ajustes, con el modo ausente apagado.
+  Intenta tomar el bloque leido como un formato anterior. Devuelve el numero de
+  version, con los ajustes en 'out', o 0 si no lo es.
 */
-static bool loadV1(SettingsData &out) {
-  StoredV1 old;
-  EEPROM.get(0, old);
+static uint16_t loadOld(const Stored &old, SettingsData &out) {
+  size_t len = (old.version == 1) ? SETTINGS_V1_LEN
+             : (old.version == 2) ? SETTINGS_V2_LEN : 0;
 
-  if (old.magic != SETTINGS_MAGIC || old.version != 1
-      || old.crc != crc16((const uint8_t *)&old.data, sizeof(old.data))) {
-    return false;
+  if (old.magic != SETTINGS_MAGIC || len == 0
+      || old.crc != crc16((const uint8_t *)&old.data, len)) {
+    return 0;
   }
-
-  out.threshold    = old.data.threshold;
-  out.hysteresis   = old.data.hysteresis;
-  out.bedtime      = old.data.bedtime;
-  out.windowStart  = old.data.windowStart;
-  out.windowEnd    = old.data.windowEnd;
-  out.maxOnMinutes = old.data.maxOnMinutes;
-  out.rawNight     = old.data.rawNight;
-  out.rawDay       = old.data.rawDay;
-  out.absent       = 0;
-  out.spare        = 0;
-  return true;
+  memset(&out, 0, sizeof(out));
+  memcpy(&out, &old.data, len);
+  return old.version;
 }
 
 static void write() {
@@ -197,13 +186,16 @@ void settingsLoad() {
                && stored.crc == crc16((const uint8_t *)&stored.data,
                                       sizeof(stored.data));
 
+  uint16_t oldVersion = 0;
+
   if (valid) {
     current = stored.data;
     sanitize(current);
-  } else if (loadV1(current)) {
+  } else if ((oldVersion = loadOld(stored, current)) != 0) {
     sanitize(current);
     write();
-    logPrintf("Ajustes: migrados del formato 1 al %u", (unsigned)SETTINGS_VERSION);
+    logPrintf("Ajustes: migrados del formato %u al %u",
+              (unsigned)oldVersion, (unsigned)SETTINGS_VERSION);
   } else {
     current = DEFAULTS;
     sanitize(current);

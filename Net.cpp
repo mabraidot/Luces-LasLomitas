@@ -9,9 +9,8 @@
   Una vez, con la tension de la red fluctuando, el router de Starlink arranco
   en su configuracion de fabrica: la red propia desaparece y en su lugar queda
   una red ABIERTA llamada STARLINK. Sin respaldo, la placa queda sin internet
-  hasta que alguien vaya a reconfigurar el router, y el latido de healthchecks
-  se corta igual que en un corte de luz: justo la confusion que el monitor
-  tiene que evitar.
+  hasta que alguien vaya a reconfigurar el router, y sin NTP: el termometro no
+  da la hora en esa red.
 
   Por eso, cada vez que falla un intento con la red propia, antes de esperar
   se prueba la red de fabrica. Pero solo la del router PROPIO: WiFi.begin()

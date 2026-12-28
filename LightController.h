@@ -75,7 +75,7 @@ void lightControllerLoop();
 void lightControllerManualToggle();
 
 /*
-  Avisa que el reloj SALTO, tras ponerlo en hora por NTP o desde el navegador.
+  Avisa que el reloj SALTO, tras ponerlo en hora (TimeSync).
   Resincroniza el rastreador de flancos y reaplica la regla de la hora de
   dormir (ver lightControllerSettingsChanged, es el mismo problema).
 */

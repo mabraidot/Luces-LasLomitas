@@ -32,7 +32,7 @@ const char *logLine(uint8_t index);
 
   Se guardan los segundos desde el arranque y no la fecha: este modulo es el mas bajo
   de todos y no puede depender del reloj. Ademas las primeras lineas del
-  arranque se escriben antes de que el RTC responda. Quien muestra el log
+  arranque se escriben antes de que haya hora. Quien muestra el log
   convierte la antiguedad a fecha con la hora actual, y asi esas lineas
   tambien quedan fechadas.
 */
