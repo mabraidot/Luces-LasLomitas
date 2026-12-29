@@ -583,6 +583,12 @@ de `/s` abría y cerraba su propia conexión TCP: ~1800 por hora, cada una
 dejando un socket en `TIME_WAIT`. La lwip de la ESP8266 tiene pocos PCB, se
 agotan, y las conexiones nuevas se rechazan.
 
+**`WEB_SEND_MS`.** La web atiende de a un pedido, y mandar una respuesta bloquea
+el loop. Un cliente que deja de recibir (un celular que se bloquea a mitad de una
+descarga) frenaba a los demás, a la llave y a las reglas unos 5 s: ahora cada
+escritura espera como mucho 2 s sin avance. En la página, cada consulta se
+abandona a los 8 s y se reintenta.
+
 ### Cómo llegar a la placa
 
 | Desde | Usar |

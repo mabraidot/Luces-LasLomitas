@@ -262,8 +262,17 @@ function show(d){
  if(!cfgOpen)fill(d);
 }
 
+/* fetch no tiene limite de espera propio: un pedido perdido (el celular que
+   cambia de red o despierta) dejaria la pagina congelada, porque el proximo se
+   programa recien al terminar este. Solo para consultas: /t alterna la luz, y
+   abandonarlo no dice si llego. */
+function get(u){
+ var c=new AbortController(),t=setTimeout(function(){c.abort()},8000);
+ return fetch(u,{cache:'no-store',signal:c.signal}).then(function(r){return r.json()})
+  .finally(function(){clearTimeout(t)});
+}
 function tick(){
- fetch('/s',{cache:'no-store'}).then(function(r){return r.json()})
+ get('/s')
   .then(show).catch(function(){}).then(plan);
 }
 /* setTimeout encadenado, no setInterval: si un pedido tarda, con setInterval
@@ -272,7 +281,7 @@ function plan(){clearTimeout(timer);if(!document.hidden)timer=setTimeout(tick,20
 
 function tickLog(){
  if($('dg').hidden||document.hidden){logT=setTimeout(tickLog,2000);return}
- fetch('/l',{cache:'no-store'}).then(function(r){return r.json()}).then(function(d){
+ get('/l').then(function(d){
   /* Cada linea llega como [antiguedad en s, texto]. 'now' esta en hora local
      contada como UTC, asi que los campos getUTC* dan la hora local sin que el
      huso del celular intervenga. */

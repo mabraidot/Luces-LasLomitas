@@ -27,6 +27,17 @@
 
 static ESP8266WebServer server(WEB_PORT);
 
+/*
+  Acota cuanto puede frenar a la placa un cliente que deja de recibir: un
+  celular que se bloquea o sale del alcance a mitad de una respuesta. Mandar
+  bloquea el loop, la llave y las reglas de la luz incluidas, y el core espera
+  5 s sin avance por cada escritura. Va al principio de cada respuesta, porque
+  el core repone sus 5 s en cada pedido.
+*/
+static void limitSend() {
+  server.client().setTimeout(WEB_SEND_MS);
+}
+
 // El motivo del reinicio se captura una sola vez: getResetReason() devuelve un
 // String, y no conviene llamarlo en cada pedido HTTP.
 static char resetReason[24] = "?";
@@ -57,6 +68,7 @@ static void climateFormat(ClimateText &c) {
 
 // Todo lo del sensor, para que lo consulte el termometro (README.md, la web).
 static void sendClimate() {
+  limitSend();
   static char body[200];
   ClimateText c;
   climateFormat(c);
@@ -72,6 +84,7 @@ static void sendClimate() {
 }
 
 static void sendStatus() {
+  limitSend();
   static char status[900];
   char ip[16];
 
@@ -149,6 +162,7 @@ static const char MANIFEST_JSON[] PROGMEM =
   "\"type\":\"image/png\",\"purpose\":\"any maskable\"}]}";
 
 static void handleRoot() {
+  limitSend();
   /*
     La pagina NO se cachea, a proposito.
 
@@ -167,11 +181,13 @@ static void handleRoot() {
 }
 
 static void handleManifest() {
+  limitSend();
   server.sendHeader(F("Cache-Control"), F("public, max-age=86400"));
   server.send_P(200, PSTR("application/manifest+json"), MANIFEST_JSON);
 }
 
 static void handleIcon() {
+  limitSend();
   server.sendHeader(F("Cache-Control"), F("public, max-age=604800"));
   server.send_P(200, PSTR("image/png"),
                 (const char *)ICON_PNG, (size_t)ICON_PNG_LEN);
@@ -281,6 +297,7 @@ static void jsonAppend(const char *fmt, ...) {
 }
 
 static void handleLog() {
+  limitSend();
   // Las lineas ya vienen sanitizadas desde Log.cpp, asi que entran al JSON sin
   // escapar nada.
   //

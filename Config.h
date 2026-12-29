@@ -206,6 +206,7 @@
 
 // ---- Web -----------------------------------------------------------------
 #define WEB_PORT              80
+#define WEB_SEND_MS           2000     // sin avance al mandar: bloquea el loop
 
 // ---- Log circular --------------------------------------------------------
 // Espeja a Serial y se puede leer desde la web: en la instalacion no hay
