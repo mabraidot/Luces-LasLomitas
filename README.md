@@ -496,6 +496,7 @@ ni objetos globales expuestos. El `.ino` no tiene lógica: solo llama a los
 | `Config.h` | Pines y constantes, en un solo lugar |
 | `Secrets.h` | Credenciales. **No se versiona** |
 | `Log.*` | Buffer circular en RAM, espejado a Serial |
+| `Trace.*` | Última actividad en memoria RTC, para explicar un reinicio |
 | `Relay.*` | D1 con la lógica inversa encapsulada |
 | `Button.*` | D2, antirrebote, flancos en modo latching |
 | `Settings.*` | EEPROM con magic + versión + CRC |
@@ -504,6 +505,7 @@ ni objetos globales expuestos. El `.ino` no tiene lógica: solo llama a los
 | `Climate.*` | El BME680, con el driver del termómetro |
 | `LightController.*` | **El cerebro.** La máquina de eventos |
 | `Net.*` | WiFi con backoff, mDNS, NetBIOS, LED de estado |
+| `Gateway.*` | Ping al router: detecta el WiFi conectado pero muerto |
 | `TimeSync.*` | Pide la hora al termómetro; NTP de respaldo |
 | `Ota.*` | Actualización de firmware por WiFi |
 | `WebUi.*` + `Page.h` + `Icon.h` | Servidor, página y icono |
@@ -542,6 +544,16 @@ pierde el estado.
 **Backoff escalonado:** 15 s, 30 s, 60 s, y de ahí cada 60 s indefinidamente.
 Reinicio de la radio cada 10 fallos, porque la pila WiFi de la ESP8266 se traba
 en algunos estados y no sale sola.
+
+**WiFi conectado pero muerto.** La radio puede creer que sigue conectada sin que
+pase un solo paquete: el 30/12/2026 la placa estuvo así casi seis horas, con la
+llave y las luces andando y figurando en la app de Starlink. Por eso se le hace
+un **ping al router** cada minuto. Si falla, se repite cada 10 s, y a las 6
+fallas seguidas se reinicia **solo la radio**: el relé no se entera. Si no sirve,
+la espera se duplica en cada intento, hasta unos 20 minutos, para no cortar a
+cada rato una red que quizá anda. No actúa si el router no contestó ningún ping
+desde el arranque. El diagnóstico muestra hace cuánto contestó y cuántas veces
+se reinició la radio.
 
 ### Respaldo: la red de fábrica del router
 
@@ -661,6 +673,13 @@ saturan la ESP—, y pausa del sondeo con la pestaña oculta.
 El bloque de **diagnóstico** existe porque en la instalación no hay monitor
 serie: motivo del último reinicio, uptime, memoria libre, RSSI, aporte de la
 lámpara, de dónde salió la hora, el estado del sensor y el log en RAM.
+
+**Si la placa se reinicia sola**, la última actividad (hora, módulo que corría,
+estado de la red) queda en la memoria RTC y aparece al principio del log nuevo
+como `Antes del reinicio`. Esa memoria sobrevive al watchdog y a una excepción,
+pero **no a un corte de energía**, y en la instalación el botón RST no está al
+alcance. Por eso, si la web no contesta, antes de cortar: esperar unos 5 minutos
+a que se recupere sola, y probar la llave (si anda, la placa no está colgada).
 
 ### Datos del exterior: `GET /clima`
 

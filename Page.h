@@ -162,6 +162,8 @@ button.mini{padding:6px 9px;font-size:12px;margin-left:6px}
    <div class="row"><span class="k">Fuente de la hora</span><span class="v" id="src">--</span></div>
    <div class="row"><span class="k">Llave</span><span class="v" id="sw">--</span></div>
    <div class="row"><span class="k">WiFi</span><span class="v" id="wifi">--</span></div>
+   <div class="row"><span class="k">Router contestó hace</span><span class="v" id="gw">--</span></div>
+   <div class="row"><span class="k">Radio reiniciada</span><span class="v" id="zr">--</span></div>
    <div class="row"><span class="k">Aporte de la lámpara</span><span class="v" id="lb">--</span></div>
    <div class="row"><span class="k">Apagado al aclarar</span><span class="v" id="cs">--</span></div>
    <div class="row"><span class="k">Memoria libre</span><span class="v" id="heap">--</span></div>
@@ -249,6 +251,8 @@ function show(d){
  $('ext2').textContent=d.te===null?'':'rocío '+dec(d.dp)+' °C · '+dec(d.pr)+' hPa';
  $('sw').textContent=d.sw?'cerrada':'abierta';
  $('wifi').textContent=d.ip+' · '+d.db+' dBm';
+ $('gw').textContent=d.gw<0?'nunca':dur(d.gw);
+ $('zr').textContent=d.zr+(d.zr===1?' vez':' veces');
  $('rst').textContent=d.rst;
  $('up').textContent=dur(d.up);
  $('heap').textContent=d.heap+' B';

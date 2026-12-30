@@ -29,6 +29,7 @@
 #include "Secrets.h"
 #include "Log.h"
 #include "Settings.h"
+#include "Gateway.h"
 
 #include <ESP8266WiFi.h>
 #include <ESP8266mDNS.h>
@@ -150,7 +151,6 @@ static void stopLocalServices() {
   alimentacion.
 */
 static void resetRadio() {
-  logPrintf("WiFi: reiniciando la radio tras %u fallos", (unsigned)failures);
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
   delay(50);
@@ -287,6 +287,8 @@ void netInit() {
   weakSignal  = false;
   lowHeap     = false;
 
+  gatewayInit();
+
   haveRouter = settingsRouterBssid(router);
   if (!haveRouter) {
     logPrintf("WiFi: sin router registrado, respaldo %s inactivo", NET_FALLBACK_SSID);
@@ -308,6 +310,7 @@ void netLoop() {
         waitMs   = NET_BACKOFF_1_MS;
         setState(NET_CONNECTED);
         announceConnected();
+        gatewayConnected();
         healthAt   = now;
         weakSignal = false;
         break;
@@ -338,6 +341,7 @@ void netLoop() {
         waitMs = NET_BACKOFF_MAX_MS;
       }
       if (failures > 0 && (failures % NET_RADIO_RESET_TRIES) == 0) {
+        logPrintf("WiFi: reiniciando la radio tras %u fallos", (unsigned)failures);
         resetRadio();
       }
       startConnecting(false);   // cada ciclo empieza por la red propia
@@ -356,6 +360,13 @@ void netLoop() {
       if (now - healthAt >= NET_HEALTH_MS) {
         healthAt = now;
         checkHealth();
+      }
+      // Conectado segun la radio, pero sin trafico: ella sola no se entera.
+      if (gatewayLoop()) {
+        logPrintf("WiFi: reiniciando la radio");
+        resetRadio();
+        waitMs = NET_BACKOFF_1_MS;
+        startConnecting(false);
       }
       break;
   }

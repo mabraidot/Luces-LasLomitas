@@ -16,6 +16,7 @@
 #include "Relay.h"
 #include "Button.h"
 #include "Net.h"
+#include "Gateway.h"
 #include "Log.h"
 #include "Settings.h"
 #include "LightController.h"
@@ -104,7 +105,7 @@ static void sendStatus() {
            "\"th\":%u,\"hy\":%u,\"bt\":%u,\"w0\":%u,\"w1\":%u,"
            "\"mx\":%u,\"rn\":%u,\"rd\":%u,"
            "\"ab\":%u,\"to\":%d,\"ho\":%d,\"btx\":%u,\"sim\":\"%s\","
-           "\"ip\":\"%s\",\"db\":%ld,\"up\":%lu,\"heap\":%u,"
+           "\"ip\":\"%s\",\"db\":%ld,\"gw\":%ld,\"zr\":%lu,\"up\":%lu,\"heap\":%u,"
            "\"rst\":\"%s\"}",
            relayIsOn() ? 1u : 0u,
            (unsigned)lightSensorLevel(),
@@ -137,6 +138,8 @@ static void sendStatus() {
            lightControllerSimText(),
            ip,
            (long)netRssi(),
+           (long)gatewayAge(),
+           (unsigned long)gatewayResets(),
            millis() / 1000UL,
            (unsigned)ESP.getFreeHeap(),
            resetReason);

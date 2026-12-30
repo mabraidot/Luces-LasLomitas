@@ -108,6 +108,15 @@
 #define NET_RSSI_OK_DBM       (-70)    // histeresis: recien aca se da por recuperada
 #define NET_HEAP_LOW_BYTES    8000     // debajo de esto la ESP se reinicia sola
 #define NET_HEAP_OK_BYTES     12000    // idem histeresis, para no alternar los avisos
+
+// Ping al router: detecta el WiFi conectado pero muerto (ver Gateway.h).
+#define GW_FIRST_MS           3000UL   // tras conectar
+#define GW_PERIOD_MS          60000UL
+#define GW_RETRY_MS           10000UL  // tras un ping sin respuesta
+#define GW_TIMEOUT_MS         2000UL
+#define GW_FAILS              6        // seguidas: reiniciar la radio (~1 min)
+#define GW_BACKOFF_MAX        4        // si no sirve, duplicar hasta 16 veces la espera
+
 #define NET_BLINK_MS          400      // parpadeo del LED buscando red
 #define NET_BLINK_FALLBACK_MS 100      // parpadeo rapido: conectado a la red de fabrica
 

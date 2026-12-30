@@ -10,6 +10,7 @@
 
 #include "Config.h"
 #include "Log.h"
+#include "Trace.h"
 #include "Relay.h"
 #include "Button.h"
 #include "Settings.h"
@@ -35,6 +36,7 @@ void setup() {
   logInit();
   logPrintf("Luces exteriores - Las Lomitas");
   logPrintf("Arranque: %s", ESP.getResetReason().c_str());
+  traceInit();
 
   // El orden importa: LightSensor y LightController leen ajustes, y el sensor
   // necesita su calibracion antes de dar el primer nivel.
@@ -52,13 +54,23 @@ void setup() {
 
 void loop() {
   // Sin un solo delay() aca. Cada modulo se autolimita con millis().
+  // traceEnter() deja anotado en cual se colgo, si se cuelga.
+  traceLoop();
+  traceEnter(TRACE_NET);
   netLoop();
+  traceEnter(TRACE_OTA);
   otaLoop();              // primero: una subida en curso manda
+  traceEnter(TRACE_WEB);
   webUiLoop();
+  traceEnter(TRACE_BUTTON);
   buttonLoop();
+  traceEnter(TRACE_LIGHT);
   lightSensorLoop();
+  traceEnter(TRACE_CLIMATE);
   climateLoop();
+  traceEnter(TRACE_TIME);
   timeSyncLoop();         // pegado al controlador: ver TimeSync.h
+  traceEnter(TRACE_CONTROL);
   lightControllerLoop();
 
   // La llave es una fuente de eventos manuales, nada mas: no toca el rele.
