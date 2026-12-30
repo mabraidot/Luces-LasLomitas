@@ -50,6 +50,8 @@ void setup() {
   otaInit();
   timeSyncInit();
   webUiInit();
+
+  traceReport();          // al final: ver Trace.h
 }
 
 void loop() {

@@ -18,8 +18,12 @@ enum TraceModule {
   TRACE_COUNT
 };
 
-// Pasa al log lo que quedo de antes del reinicio. Llamar despues de logInit().
+// Rescata lo que quedo de antes del reinicio. Llamar al principio de setup().
 void traceInit();
+
+// Lo pasa al log. Llamar al final de setup(): el arranque llena el log, y las
+// primeras lineas son las primeras en borrarse.
+void traceReport();
 
 // Anota que modulo empieza a correr.
 void traceEnter(TraceModule module);

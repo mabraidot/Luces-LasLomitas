@@ -30,6 +30,11 @@ struct Record {
 
 static uint32_t savedAt = 0;
 
+// Lo que quedo de antes del reinicio.
+static Record   last;
+static uint32_t lastModule = 0;
+static bool     haveLast   = false;
+
 static uint32_t checkOf(const Record &r) {
   const uint32_t *w = (const uint32_t *)&r;
   uint32_t sum = 0;
@@ -51,14 +56,11 @@ static const char *moduleText(uint32_t word) {
   return names[id];
 }
 
-static void report() {
-  Record   r;
-  uint32_t word = 0;
-  if (!ESP.rtcUserMemoryRead(RTC_RECORD_AT, (uint32_t *)&r, sizeof(r))
-      || r.magic != RECORD_MAGIC || r.check != checkOf(r)) {
+void traceReport() {
+  if (!haveLast) {
     return;              // viene de un corte de energia: no quedo nada
   }
-  ESP.rtcUserMemoryRead(RTC_MODULE_AT, &word, sizeof(word));
+  const Record &r = last;
 
   char when[20] = "sin hora";
   if (r.epoch != 0) {
@@ -67,7 +69,7 @@ static void report() {
     gmtime_r(&t, &tm);
     strftime(when, sizeof(when), "%d/%m %H:%M:%S", &tm);
   }
-  logPrintf("Antes del reinicio: activa hasta %s, modulo %s", when, moduleText(word));
+  logPrintf("Antes del reinicio: activa hasta %s, modulo %s", when, moduleText(lastModule));
   logPrintf("  Prendida %lu s, WiFi %s", (unsigned long)r.uptime,
             r.connected ? "conectado" : "sin conexion");
   logPrintf("  Router hace %ld s, radio reiniciada %lu veces",
@@ -81,7 +83,9 @@ static void report() {
 }
 
 void traceInit() {
-  report();
+  haveLast = ESP.rtcUserMemoryRead(RTC_RECORD_AT, (uint32_t *)&last, sizeof(last))
+             && last.magic == RECORD_MAGIC && last.check == checkOf(last)
+             && ESP.rtcUserMemoryRead(RTC_MODULE_AT, &lastModule, sizeof(lastModule));
 
   // Se borra: si la placa cae antes del primer segundo, no repetir lo viejo.
   Record none = {};

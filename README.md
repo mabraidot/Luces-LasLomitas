@@ -675,7 +675,7 @@ serie: motivo del último reinicio, uptime, memoria libre, RSSI, aporte de la
 lámpara, de dónde salió la hora, el estado del sensor y el log en RAM.
 
 **Si la placa se reinicia sola**, la última actividad (hora, módulo que corría,
-estado de la red) queda en la memoria RTC y aparece al principio del log nuevo
+estado de la red) queda en la memoria RTC y aparece en el log del arranque
 como `Antes del reinicio`. Esa memoria sobrevive al watchdog y a una excepción,
 pero **no a un corte de energía**, y en la instalación el botón RST no está al
 alcance. Por eso, si la web no contesta, antes de cortar: esperar unos 5 minutos
